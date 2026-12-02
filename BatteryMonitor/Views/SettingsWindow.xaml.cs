@@ -134,21 +134,16 @@ namespace BatteryMonitor.Views
         {
             ContentArea.Children.Clear();
 
-            AddHeader("个性化设置", "自定义任务栏常驻进度条的外观、尺寸与显示模式");
+            AddHeader("个性化设置");
 
             // 1. 常驻进度条开关
-            var toggleBar = new ToggleSwitch
-            {
-                IsOn = NativeCore.RapooCore_IsBarEnabled(),
-                OnContent = "开启",
-                OffContent = "关闭"
-            };
+            var toggleBar = CreateRightToggleSwitch(NativeCore.RapooCore_IsBarEnabled());
             toggleBar.Toggled += (s, e) =>
             {
                 NativeCore.RapooCore_SetBarEnabled(toggleBar.IsOn);
                 SaveRegDword("ShowTaskbarBar", toggleBar.IsOn ? 1 : 0);
             };
-            ContentArea.Children.Add(CreateSettingCard("显示任务栏常驻进度条", "在 Windows 11 任务栏上显示当前置顶外设的电量进度条", toggleBar));
+            ContentArea.Children.Add(CreateSettingCard("显示任务栏常驻进度条", toggleBar));
 
             // 2. 停靠位置
             var posCombo = new ComboBox
@@ -164,7 +159,7 @@ namespace BatteryMonitor.Views
                 NativeCore.RapooCore_SetBarPosition(posCombo.SelectedIndex);
                 SaveRegDword("TaskbarBarPosition", posCombo.SelectedIndex);
             };
-            ContentArea.Children.Add(CreateSettingCard("常驻进度条位置", "设置常驻进度条在 Windows 11 任务栏中的停靠位置", posCombo));
+            ContentArea.Children.Add(CreateSettingCard("常驻进度条位置", posCombo));
 
             // 3. 宽度调节
             int curWidth = NativeCore.RapooCore_GetBarWidth();
@@ -188,9 +183,9 @@ namespace BatteryMonitor.Views
                 NativeCore.RapooCore_SetBarWidth(val);
                 SaveRegDword("TaskbarBarWidth", val);
             };
-            ContentArea.Children.Add(CreateSettingCard("进度条宽度调节", "调整常驻进度条的总宽度 (100 ~ 280 像素)", widthPanel));
+            ContentArea.Children.Add(CreateSettingCard("进度条宽度调节", widthPanel));
 
-            // 4. 设备图标大小
+            // 4. 设备图标 (大小调节 + 显示/隐藏开关)
             int curIconSize = NativeCore.RapooCore_GetBarIconSize();
             var iconSizeSlider = new Slider
             {
@@ -200,10 +195,23 @@ namespace BatteryMonitor.Views
                 Value = curIconSize > 0 ? curIconSize : 18,
                 Width = 200
             };
-            var iconSizeText = new TextBlock { Text = $"{iconSizeSlider.Value} px", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
-            var iconSizePanel = new StackPanel { Orientation = Orientation.Horizontal };
+            var iconSizeText = new TextBlock
+            {
+                Text = $"{iconSizeSlider.Value} px",
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(10, 0, 14, 0)
+            };
+            var showIconToggle = CreateRightToggleSwitch(NativeCore.RapooCore_IsBarShowIcon());
+            iconSizeSlider.IsEnabled = showIconToggle.IsOn;
+
+            var iconSizePanel = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
             iconSizePanel.Children.Add(iconSizeSlider);
             iconSizePanel.Children.Add(iconSizeText);
+            iconSizePanel.Children.Add(showIconToggle);
 
             iconSizeSlider.ValueChanged += (s, e) =>
             {
@@ -212,7 +220,14 @@ namespace BatteryMonitor.Views
                 NativeCore.RapooCore_SetBarIconSize(val);
                 SaveRegDword("TaskbarBarIconSize", val);
             };
-            ContentArea.Children.Add(CreateSettingCard("设备图标大小", "调整常驻进度条右侧/左侧设备图标的尺寸 (12 ~ 28 像素)", iconSizePanel));
+            showIconToggle.Toggled += (s, e) =>
+            {
+                bool show = showIconToggle.IsOn;
+                iconSizeSlider.IsEnabled = show;
+                NativeCore.RapooCore_SetBarShowIcon(show);
+                SaveRegDword("TaskbarBarShowIcon", show ? 1 : 0);
+            };
+            ContentArea.Children.Add(CreateSettingCard("设备图标", iconSizePanel));
 
             // 5. 设备图标上下偏移
             int curOffsetY = NativeCore.RapooCore_GetBarIconOffsetY();
@@ -236,7 +251,7 @@ namespace BatteryMonitor.Views
                 NativeCore.RapooCore_SetBarIconOffsetY(val);
                 SaveRegDword("TaskbarBarIconOffsetY", val);
             };
-            ContentArea.Children.Add(CreateSettingCard("设备图标上下偏移", "微调设备图标的垂直居中位置 (-8 ~ +8 像素)", offsetPanel));
+            ContentArea.Children.Add(CreateSettingCard("设备图标上下偏移", offsetPanel));
 
             // 6. 字体文本大小
             int curFontSize = NativeCore.RapooCore_GetBarFontSize();
@@ -260,7 +275,7 @@ namespace BatteryMonitor.Views
                 NativeCore.RapooCore_SetBarFontSize(val);
                 SaveRegDword("TaskbarBarFontSize", val);
             };
-            ContentArea.Children.Add(CreateSettingCard("字体文本大小", "调整常驻进度条上方设备名称与电量文本的字号 (9 ~ 16 磅)", fontSizePanel));
+            ContentArea.Children.Add(CreateSettingCard("字体文本大小", fontSizePanel));
 
             // 7. 文本与进度条上下间距
             int curSpacing = NativeCore.RapooCore_GetBarSpacing();
@@ -284,7 +299,7 @@ namespace BatteryMonitor.Views
                 NativeCore.RapooCore_SetBarSpacing(val);
                 SaveRegDword("TaskbarBarSpacing", val);
             };
-            ContentArea.Children.Add(CreateSettingCard("进度条上下间距", "调整文字行与下方电量进度条之间的垂直间距 (0 ~ 8 像素)", spacingPanel));
+            ContentArea.Children.Add(CreateSettingCard("进度条上下间距", spacingPanel));
 
             // 8. 设备图标颜色
             var iconColorCombo = new ComboBox
@@ -300,7 +315,7 @@ namespace BatteryMonitor.Views
                 NativeCore.RapooCore_SetBarIconColorMode(iconColorCombo.SelectedIndex);
                 SaveRegDword("TaskbarBarIconColor", iconColorCombo.SelectedIndex);
             };
-            ContentArea.Children.Add(CreateSettingCard("设备图标颜色", "设置常驻进度条右侧设备图标的色彩样式", iconColorCombo));
+            ContentArea.Children.Add(CreateSettingCard("设备图标颜色", iconColorCombo));
 
             // 9. 进度条电量颜色
             var barColorCombo = new ComboBox
@@ -316,14 +331,14 @@ namespace BatteryMonitor.Views
                 NativeCore.RapooCore_SetBarColorMode(barColorCombo.SelectedIndex);
                 SaveRegDword("TaskbarBarColor", barColorCombo.SelectedIndex);
             };
-            ContentArea.Children.Add(CreateSettingCard("进度条电量颜色", "设置电量填充进度条的色彩模式", barColorCombo));
+            ContentArea.Children.Add(CreateSettingCard("进度条电量颜色", barColorCombo));
         }
 
         private void LoadDevicesPage()
         {
             ContentArea.Children.Clear();
 
-            AddHeader("设备管理", "管理当前已连接的雷柏外设、自定义别名或置顶首选设备");
+            AddHeader("设备管理");
 
             var devices = NativeCore.GetAllDevices();
             if (devices.Count == 0)
@@ -425,21 +440,16 @@ namespace BatteryMonitor.Views
         {
             ContentArea.Children.Clear();
 
-            AddHeader("常规与自启", "管理应用程序的系统集成与运行偏好");
+            AddHeader("常规与自启");
 
             // 开机自启动
             bool isAutoStart = CheckAutoStart();
-            var autoStartToggle = new ToggleSwitch
-            {
-                IsOn = isAutoStart,
-                OnContent = "开启",
-                OffContent = "关闭"
-            };
+            var autoStartToggle = CreateRightToggleSwitch(isAutoStart);
             autoStartToggle.Toggled += (s, e) =>
             {
                 SetAutoStart(autoStartToggle.IsOn);
             };
-            ContentArea.Children.Add(CreateSettingCard("开机自动启动", "登录 Windows 时自动在后台启动 Battery Monitor 托盘监控", autoStartToggle));
+            ContentArea.Children.Add(CreateSettingCard("开机自动启动", autoStartToggle));
 
             // 退出应用
             var exitBtn = new Button
@@ -450,14 +460,14 @@ namespace BatteryMonitor.Views
             {
                 App.ExitApplication();
             };
-            ContentArea.Children.Add(CreateSettingCard("退出 Battery Monitor", "完全退出外设电量监控托盘程序", exitBtn));
+            ContentArea.Children.Add(CreateSettingCard("退出 Battery Monitor", exitBtn));
         }
 
         private void LoadAboutPage()
         {
             ContentArea.Children.Clear();
 
-            AddHeader("关于 Battery Monitor", "适用于 Windows 11 的现代化外设电量监控工具");
+            AddHeader("关于 Battery Monitor");
 
             var aboutCard = new Border
             {
@@ -497,25 +507,33 @@ namespace BatteryMonitor.Views
             ContentArea.Children.Add(aboutCard);
         }
 
-        private void AddHeader(string title, string subtitle)
+        private static ToggleSwitch CreateRightToggleSwitch(bool isOn)
         {
-            var headerStack = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 0, 8) };
-            headerStack.Children.Add(new TextBlock
+            return new ToggleSwitch
+            {
+                IsOn = isOn,
+                OnContent = string.Empty,
+                OffContent = string.Empty,
+                MinWidth = 0,
+                Padding = new Thickness(0),
+                Margin = new Thickness(0, 0, -12, 0),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+        }
+
+        private void AddHeader(string title)
+        {
+            ContentArea.Children.Add(new TextBlock
             {
                 Text = title,
                 FontSize = 24,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 8)
             });
-            headerStack.Children.Add(new TextBlock
-            {
-                Text = subtitle,
-                FontSize = 13,
-                Foreground = GetBrush("TextFillColorSecondaryBrush", Windows.UI.Color.FromArgb(180, 128, 128, 128))
-            });
-            ContentArea.Children.Add(headerStack);
         }
 
-        private Border CreateSettingCard(string title, string description, FrameworkElement actionControl)
+        private Border CreateSettingCard(string title, FrameworkElement actionControl)
         {
             var border = new Border
             {
@@ -530,26 +548,18 @@ namespace BatteryMonitor.Views
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var textPanel = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
-            textPanel.Children.Add(new TextBlock
+            var titleText = new TextBlock
             {
                 Text = title,
                 FontSize = 13,
-                FontWeight = Microsoft.UI.Text.FontWeights.Medium
-            });
-            if (!string.IsNullOrEmpty(description))
-            {
-                textPanel.Children.Add(new TextBlock
-                {
-                    Text = description,
-                    FontSize = 11,
-                    Foreground = GetBrush("TextFillColorSecondaryBrush", Windows.UI.Color.FromArgb(180, 128, 128, 128))
-                });
-            }
+                FontWeight = Microsoft.UI.Text.FontWeights.Medium,
+                VerticalAlignment = VerticalAlignment.Center
+            };
 
-            Grid.SetColumn(textPanel, 0);
-            grid.Children.Add(textPanel);
+            Grid.SetColumn(titleText, 0);
+            grid.Children.Add(titleText);
 
+            actionControl.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(actionControl, 1);
             grid.Children.Add(actionControl);
 

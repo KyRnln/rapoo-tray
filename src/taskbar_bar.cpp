@@ -20,6 +20,7 @@ static const WCHAR* REG_SUBKEY = L"Software\\rapoo-tray";
 static const WCHAR* VAL_ENABLED = L"ShowTaskbarBar";
 static const WCHAR* VAL_POSITION = L"TaskbarBarPosition";
 static const WCHAR* VAL_WIDTH = L"TaskbarBarWidth";
+static const WCHAR* VAL_SHOW_ICON = L"TaskbarBarShowIcon";
 static const WCHAR* VAL_ICON_SIZE = L"TaskbarBarIconSize";
 static const WCHAR* VAL_ICON_COLOR = L"TaskbarBarIconColor";
 static const WCHAR* VAL_ICON_ALIGN = L"TaskbarBarIconAlign";
@@ -40,6 +41,7 @@ static bool s_enabled = true;
 static int s_position = POS_RIGHT; // 0 = left, 1 = center, 2 = right
 static int s_width = 140;          // Base 96-DPI width (100 ~ 280)
 static int s_barSpacing = 2;       // Base 96-DPI spacing between text and progress bar (0 ~ 8, default 2)
+static bool s_showIcon = true;     // Show or hide device category icon (default true)
 static int s_iconSize = 18;        // Base 96-DPI icon size (12 ~ 28, default 18)
 static int s_iconOffsetY = 0;      // Base 96-DPI vertical offset for category icon (-8 ~ 8, default 0)
 static int s_fontSize = 11;        // Base 96-DPI text font size (9 ~ 16, default 11)
@@ -177,6 +179,29 @@ static void SaveWidthRegistry(int width) {
     if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_SUBKEY, 0, NULL, 0, KEY_WRITE, NULL, &hKey, NULL) == ERROR_SUCCESS) {
         DWORD val = (DWORD)width;
         RegSetValueExW(hKey, VAL_WIDTH, 0, REG_DWORD, (const BYTE*)&val, sizeof(DWORD));
+        RegCloseKey(hKey);
+    }
+}
+
+static bool LoadShowIconRegistry() {
+    HKEY hKey;
+    DWORD val = 1;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, REG_SUBKEY, 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        DWORD type = 0, size = sizeof(DWORD);
+        if (RegQueryValueExW(hKey, VAL_SHOW_ICON, NULL, &type, (LPBYTE)&val, &size) == ERROR_SUCCESS) {
+            RegCloseKey(hKey);
+            return (val != 0);
+        }
+        RegCloseKey(hKey);
+    }
+    return true;
+}
+
+static void SaveShowIconRegistry(bool show) {
+    HKEY hKey;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_SUBKEY, 0, NULL, 0, KEY_WRITE, NULL, &hKey, NULL) == ERROR_SUCCESS) {
+        DWORD val = show ? 1 : 0;
+        RegSetValueExW(hKey, VAL_SHOW_ICON, 0, REG_DWORD, (const BYTE*)&val, sizeof(DWORD));
         RegCloseKey(hKey);
     }
 }
@@ -724,9 +749,11 @@ static void RepaintBar() {
         if (battery < 0) battery = 0;
         if (battery > 100) battery = 100;
 
-        // Progress bar color: DEFAULT IS FOLLOW THEME (0 = Theme auto, 1 = Black, 2 = Accent)
+        // Progress bar & battery display color: forced green when charging; otherwise follows s_barColorMode
         Gdiplus::Color barColor(255, 0, 0, 0);
-        if (s_barColorMode == BAR_COLOR_THEME) {
+        if (st.isConnected && st.isCharging) {
+            barColor = isDark ? Gdiplus::Color(255, 34, 197, 94) : Gdiplus::Color(255, 22, 163, 74); // Emerald Green
+        } else if (s_barColorMode == BAR_COLOR_THEME) {
             barColor = isDark ? Gdiplus::Color(255, 240, 244, 248) : Gdiplus::Color(255, 28, 33, 40);
         } else if (s_barColorMode == BAR_COLOR_BLACK) {
             barColor = Gdiplus::Color(255, 0, 0, 0);
@@ -739,14 +766,14 @@ static void RepaintBar() {
 
         // 3. Device Category Icon (Mouse, Keyboard, Headset) & Layout
         int iconBox = S(s_iconSize);
-        float glyphPt = (float)S((int)(s_iconSize * 0.82f + 0.5f));
-        if (glyphPt < 8.0f) glyphPt = 8.0f;
-        std::unique_ptr<Gdiplus::Font> iconFont(CreateFluentIconFont(glyphPt));
-
         int iconX = 0, iconY = (pillH - iconBox) / 2 + S(s_iconOffsetY);
         int contentX = 0, contentW = 0;
 
-        if (s_iconAlign == ICON_ALIGN_RIGHT) {
+        if (!s_showIcon) {
+            contentX = S(6);
+            contentW = pillW - S(12);
+            if (contentW < S(24)) contentW = S(24);
+        } else if (s_iconAlign == ICON_ALIGN_RIGHT) {
             // Content on Left, Icon on Right
             contentX = S(6);
             contentW = pillW - contentX - iconBox - S(8);
@@ -760,37 +787,43 @@ static void RepaintBar() {
             if (contentW < S(24)) contentW = S(24);
         }
 
-        Gdiplus::RectF iconRect((float)iconX, (float)iconY, (float)iconBox, (float)iconBox);
+        if (s_showIcon) {
+            float glyphPt = (float)S((int)(s_iconSize * 0.82f + 0.5f));
+            if (glyphPt < 8.0f) glyphPt = 8.0f;
+            std::unique_ptr<Gdiplus::Font> iconFont(CreateFluentIconFont(glyphPt));
 
-        Gdiplus::StringFormat sfCenter;
-        sfCenter.SetAlignment(Gdiplus::StringAlignmentCenter);
-        sfCenter.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+            Gdiplus::RectF iconRect((float)iconX, (float)iconY, (float)iconBox, (float)iconBox);
 
-        // Device icon color: DEFAULT IS FOLLOW THEME (0 = Theme auto, 1 = Black, 2 = Accent)
-        Gdiplus::Color iconColor(255, 0, 0, 0);
-        if (s_iconColorMode == ICON_COLOR_THEME) {
-            iconColor = isDark ? Gdiplus::Color(255, 240, 244, 248) : Gdiplus::Color(255, 28, 33, 40);
-        } else if (s_iconColorMode == ICON_COLOR_BLACK) {
-            iconColor = Gdiplus::Color(255, 0, 0, 0);
-        } else if (s_iconColorMode == ICON_COLOR_ACCENT) {
-            iconColor = Gdiplus::Color(255, aR, aG, aB);
+            Gdiplus::StringFormat sfCenter;
+            sfCenter.SetAlignment(Gdiplus::StringAlignmentCenter);
+            sfCenter.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+
+            // Device icon color: DEFAULT IS FOLLOW THEME (0 = Theme auto, 1 = Black, 2 = Accent)
+            Gdiplus::Color iconColor(255, 0, 0, 0);
+            if (s_iconColorMode == ICON_COLOR_THEME) {
+                iconColor = isDark ? Gdiplus::Color(255, 240, 244, 248) : Gdiplus::Color(255, 28, 33, 40);
+            } else if (s_iconColorMode == ICON_COLOR_BLACK) {
+                iconColor = Gdiplus::Color(255, 0, 0, 0);
+            } else if (s_iconColorMode == ICON_COLOR_ACCENT) {
+                iconColor = Gdiplus::Color(255, aR, aG, aB);
+            }
+            if (!st.isConnected) {
+                iconColor = Gdiplus::Color(120, iconColor.GetR(), iconColor.GetG(), iconColor.GetB());
+            }
+
+            // Draw Device Category Icon
+            WCHAR szIcon[2] = { (WCHAR)0xE962, 0 }; // Default Mouse
+            if (wcscmp(st.category, L"keyboard") == 0) {
+                szIcon[0] = (WCHAR)0xE92C;
+            } else if (wcscmp(st.category, L"headset") == 0) {
+                szIcon[0] = (WCHAR)0xE95B;
+            } else if (wcscmp(st.category, L"gamepad") == 0) {
+                szIcon[0] = (WCHAR)0xE7FC;
+            }
+
+            Gdiplus::SolidBrush iconBrush(iconColor);
+            g.DrawString(szIcon, -1, iconFont.get(), iconRect, &sfCenter, &iconBrush);
         }
-        if (!st.isConnected) {
-            iconColor = Gdiplus::Color(120, iconColor.GetR(), iconColor.GetG(), iconColor.GetB());
-        }
-
-        // Draw Device Category Icon
-        WCHAR szIcon[2] = { (WCHAR)0xE962, 0 }; // Default Mouse
-        if (wcscmp(st.category, L"keyboard") == 0) {
-            szIcon[0] = (WCHAR)0xE92C;
-        } else if (wcscmp(st.category, L"headset") == 0) {
-            szIcon[0] = (WCHAR)0xE95B;
-        } else if (wcscmp(st.category, L"gamepad") == 0) {
-            szIcon[0] = (WCHAR)0xE7FC;
-        }
-
-        Gdiplus::SolidBrush iconBrush(iconColor);
-        g.DrawString(szIcon, -1, iconFont.get(), iconRect, &sfCenter, &iconBrush);
 
         // 4. Content: Top row = Device Name + Battery %, Bottom row = Battery Progress Bar
         int topH = S((int)(s_fontSize * 1.30f + 0.5f));
@@ -811,20 +844,33 @@ static void RepaintBar() {
 
         WCHAR szPct[32] = {0};
         if (st.isConnected) {
-            if (st.isCharging) {
-                StringCchPrintfW(szPct, ARRAYSIZE(szPct), L"⚡%d%%", battery);
-            } else {
-                StringCchPrintfW(szPct, ARRAYSIZE(szPct), L"%d%%", battery);
-            }
+            StringCchPrintfW(szPct, ARRAYSIZE(szPct), L"%d%%", battery);
         } else {
             StringCchCopyW(szPct, ARRAYSIZE(szPct), L"未连接");
         }
 
-        // Measure percentage text width for precise right-alignment
+        // Typographic right-alignment for exact glyph positioning and spacing
+        Gdiplus::StringFormat sfRightTypo(Gdiplus::StringFormat::GenericTypographic());
+        sfRightTypo.SetAlignment(Gdiplus::StringAlignmentFar);
+        sfRightTypo.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        sfRightTypo.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+
+        // Measure percentage text width
         Gdiplus::RectF pctBound;
-        g.MeasureString(szPct, -1, pctFont.get(), Gdiplus::PointF(0, 0), &pctBound);
-        float pctW = pctBound.Width + (float)S(2);
-        float nameW = (float)contentW - pctW - (float)S(4);
+        g.MeasureString(szPct, -1, pctFont.get(), Gdiplus::PointF(0, 0), &sfRightTypo, &pctBound);
+        float pctTextW = pctBound.Width;
+
+        bool showBolt = (st.isConnected && st.isCharging);
+        float boltGap = (float)S(4);
+        float boltTextW = 0.0f;
+        if (showBolt) {
+            Gdiplus::RectF boltBound;
+            g.MeasureString(L"⚡", -1, pctFont.get(), Gdiplus::PointF(0, 0), &sfRightTypo, &boltBound);
+            boltTextW = boltBound.Width;
+        }
+
+        float rightTotalW = pctTextW + (showBolt ? (boltGap + boltTextW) : 0.0f) + (float)S(2);
+        float nameW = (float)contentW - rightTotalW - (float)S(4);
         if (nameW < (float)S(24)) nameW = (float)S(24);
 
         // Draw Device Name
@@ -839,15 +885,17 @@ static void RepaintBar() {
         Gdiplus::SolidBrush nameBrush(nameColor);
         g.DrawString(displayName, -1, nameFont.get(), nameRect, &sfLeft, &nameBrush);
 
-        // Draw Percentage text
-        Gdiplus::RectF pctRect((float)contentX + (float)contentW - pctW, (float)topY, pctW, (float)topH);
-        Gdiplus::StringFormat sfRight;
-        sfRight.SetAlignment(Gdiplus::StringAlignmentFar);
-        sfRight.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-        sfRight.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-
+        // Draw Percentage text & charging lightning bolt shifted left with clear spacing
         Gdiplus::SolidBrush pctBrush(barColor);
-        g.DrawString(szPct, -1, pctFont.get(), pctRect, &sfRight, &pctBrush);
+        float pctRight = (float)contentX + (float)contentW;
+        Gdiplus::RectF pctRect(pctRight - pctTextW - (float)S(4), (float)topY, pctTextW + (float)S(4), (float)topH);
+        g.DrawString(szPct, -1, pctFont.get(), pctRect, &sfRightTypo, &pctBrush);
+
+        if (showBolt) {
+            float boltRight = pctRight - pctTextW - boltGap;
+            Gdiplus::RectF boltRect(boltRight - boltTextW - (float)S(6), (float)topY, boltTextW + (float)S(6), (float)topH);
+            g.DrawString(L"⚡", -1, pctFont.get(), boltRect, &sfRightTypo, &pctBrush);
+        }
 
         // 5. Bottom row: Battery Progress Bar
         int barX = contentX;
@@ -1038,6 +1086,7 @@ bool Init(HINSTANCE hInstance, HWND hMainWnd) {
     s_position = LoadPositionRegistry();
     s_width = LoadWidthRegistry();
     s_barSpacing = LoadBarSpacingRegistry();
+    s_showIcon = LoadShowIconRegistry();
     s_iconSize = LoadIconSizeRegistry();
     s_iconOffsetY = LoadIconOffsetYRegistry();
     s_fontSize = LoadFontSizeRegistry();
@@ -1207,6 +1256,18 @@ void SetBarSpacing(int spacing) {
 
 int GetBarSpacing() {
     return s_barSpacing;
+}
+
+void SetShowIcon(bool show) {
+    s_showIcon = show;
+    SaveShowIconRegistry(s_showIcon);
+    if (g_hWnd && IsWindow(g_hWnd) && s_enabled && !s_inGameMode) {
+        RepaintBar();
+    }
+}
+
+bool IsShowIcon() {
+    return s_showIcon;
 }
 
 void SetIconSize(int size) {

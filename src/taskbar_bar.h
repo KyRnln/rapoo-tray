@@ -40,6 +40,10 @@ int GetWidth();
 void SetBarSpacing(int spacing);
 int GetBarSpacing();
 
+// Show or hide the Device Category Icon
+void SetShowIcon(bool show);
+bool IsShowIcon();
+
 // Device Category Icon size adjustment (12 ~ 28, default 18)
 void SetIconSize(int size);
 int GetIconSize();

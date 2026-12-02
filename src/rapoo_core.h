@@ -66,6 +66,8 @@ RAPOO_API void RapooCore_SetBarWidth(int width);
 RAPOO_API int RapooCore_GetBarWidth();
 RAPOO_API void RapooCore_SetBarSpacing(int spacing);
 RAPOO_API int RapooCore_GetBarSpacing();
+RAPOO_API void RapooCore_SetBarShowIcon(bool show);
+RAPOO_API bool RapooCore_IsBarShowIcon();
 RAPOO_API void RapooCore_SetBarIconSize(int size);
 RAPOO_API int RapooCore_GetBarIconSize();
 RAPOO_API void RapooCore_SetBarIconOffsetY(int offset);

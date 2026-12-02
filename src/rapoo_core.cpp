@@ -325,6 +325,14 @@ RAPOO_API int RapooCore_GetBarSpacing() {
     return TaskbarBar::GetBarSpacing();
 }
 
+RAPOO_API void RapooCore_SetBarShowIcon(bool show) {
+    TaskbarBar::SetShowIcon(show);
+}
+
+RAPOO_API bool RapooCore_IsBarShowIcon() {
+    return TaskbarBar::IsShowIcon();
+}
+
 RAPOO_API void RapooCore_SetBarIconSize(int size) {
     TaskbarBar::SetIconSize(size);
 }

@@ -94,6 +94,13 @@ namespace BatteryMonitor.Services
         public static extern int RapooCore_GetBarSpacing();
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern void RapooCore_SetBarShowIcon([MarshalAs(UnmanagedType.I1)] bool show);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public static extern bool RapooCore_IsBarShowIcon();
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         public static extern void RapooCore_SetBarIconSize(int size);
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]

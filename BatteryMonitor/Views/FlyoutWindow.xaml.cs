@@ -841,31 +841,42 @@ namespace BatteryMonitor.Views
             Grid.SetColumn(namePanel, 1);
             headerGrid.Children.Add(namePanel);
 
+            bool isCharging = dev.IsConnected && dev.IsCharging;
+            var chargingGreenColor = isDark
+                ? Windows.UI.Color.FromArgb(255, 34, 197, 94)   // #22C55E
+                : Windows.UI.Color.FromArgb(255, 22, 163, 74);  // #16A34A
+
             var batPanel = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Spacing = 4,
+                Spacing = 6,
                 VerticalAlignment = VerticalAlignment.Center
             };
 
-            if (dev.IsCharging)
+            if (isCharging)
             {
                 batPanel.Children.Add(new FontIcon
                 {
                     Glyph = "\uEA80", // Lightning bolt
                     FontSize = 13,
-                    Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 185, 0))
+                    Margin = new Thickness(0, 0, 2, 0),
+                    Foreground = new SolidColorBrush(chargingGreenColor)
                 });
             }
 
-            batPanel.Children.Add(new TextBlock
+            var batText = new TextBlock
             {
                 Text = dev.HasBattery ? $"{dev.Battery}%" : "--",
                 FontSize = 13,
                 FontWeight = Microsoft.UI.Text.FontWeights.Medium,
                 FontFamily = fontDisplay,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            if (isCharging)
+            {
+                batText.Foreground = new SolidColorBrush(chargingGreenColor);
+            }
+            batPanel.Children.Add(batText);
 
             Grid.SetColumn(batPanel, 2);
             headerGrid.Children.Add(batPanel);
@@ -888,7 +899,11 @@ namespace BatteryMonitor.Views
                         HorizontalAlignment = HorizontalAlignment.Stretch
                     };
 
-                    if (dev.Battery <= 15)
+                    if (isCharging)
+                    {
+                        pbar.Foreground = new SolidColorBrush(chargingGreenColor);
+                    }
+                    else if (dev.Battery <= 15)
                     {
                         pbar.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 232, 17, 35)); // Red
                     }
