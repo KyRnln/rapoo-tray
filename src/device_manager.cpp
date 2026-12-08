@@ -537,6 +537,8 @@ static void InferBrandAndCategory(const std::wstring& name, const std::wstring& 
         StringCchCopyW(st.brandName, ARRAYSIZE(st.brandName), L"黑峡谷 Hyeku");
     } else if (lowerHw.find(L"vid_373b") != std::wstring::npos || lowerName.find(L"atk") != std::wstring::npos || lowerName.find(L"vxe") != std::wstring::npos) {
         StringCchCopyW(st.brandName, ARRAYSIZE(st.brandName), L"ATK / VXE");
+    } else if (lowerHw.find(L"vid_391d") != std::wstring::npos || lowerHw.find(L"vid_3837") != std::wstring::npos || lowerHw.find(L"vid_258a") != std::wstring::npos || lowerName.find(L"vgn") != std::wstring::npos || lowerName.find(L"vgnlab") != std::wstring::npos || lowerName.find(L"v-gn") != std::wstring::npos || lowerName.find(L"v game now") != std::wstring::npos) {
+        StringCchCopyW(st.brandName, ARRAYSIZE(st.brandName), L"VGN 游戏外设");
     } else if (lowerHw.find(L"vid_045e") != std::wstring::npos || lowerName.find(L"xbox") != std::wstring::npos || lowerName.find(L"surface") != std::wstring::npos) {
         StringCchCopyW(st.brandName, ARRAYSIZE(st.brandName), L"微软 Microsoft");
     } else if (lowerHw.find(L"vid_054c") != std::wstring::npos || lowerName.find(L"dualsense") != std::wstring::npos || lowerName.find(L"dualshock") != std::wstring::npos) {
@@ -560,10 +562,18 @@ static void InferBrandAndCategory(const std::wstring& name, const std::wstring& 
         lowerName.find(L"viper") != std::wstring::npos || lowerName.find(L"superlight") != std::wstring::npos ||
         lowerName.find(L"mx master") != std::wstring::npos || lowerName.find(L"mx anywhere") != std::wstring::npos ||
         lowerName.find(L"orochi") != std::wstring::npos || lowerName.find(L"deathadder") != std::wstring::npos ||
-        lowerName.find(L"basilisk") != std::wstring::npos || lowerName.find(L"naga") != std::wstring::npos) {
+        lowerName.find(L"basilisk") != std::wstring::npos || lowerName.find(L"naga") != std::wstring::npos ||
+        lowerName.find(L"dragonfly") != std::wstring::npos || lowerName.find(L"f1 ") != std::wstring::npos ||
+        lowerName.find(L"f2 ") != std::wstring::npos || lowerName.find(L"y2 ") != std::wstring::npos ||
+        lowerName.find(L"y3 ") != std::wstring::npos || lowerName.find(L"l8 ") != std::wstring::npos) {
         StringCchCopyW(st.category, ARRAYSIZE(st.category), L"mouse");
     } else if (lowerHw.find(L"vid_32c2") != std::wstring::npos || lowerName.find(L"keyboard") != std::wstring::npos || lowerName.find(L"键盘") != std::wstring::npos ||
-               lowerName.find(L"keychron") != std::wstring::npos || lowerName.find(L"hyeku") != std::wstring::npos || lowerName.find(L"黑峡谷") != std::wstring::npos) {
+               lowerName.find(L"keychron") != std::wstring::npos || lowerName.find(L"hyeku") != std::wstring::npos || lowerName.find(L"黑峡谷") != std::wstring::npos ||
+               lowerName.find(L"ace") != std::wstring::npos || lowerName.find(L"neon") != std::wstring::npos ||
+               lowerName.find(L"n75") != std::wstring::npos || lowerName.find(L"s99") != std::wstring::npos ||
+               lowerName.find(L"v-kit") != std::wstring::npos || lowerName.find(L"v board") != std::wstring::npos ||
+               lowerName.find(L"v66") != std::wstring::npos || lowerName.find(L"v75") != std::wstring::npos ||
+               lowerName.find(L"v87") != std::wstring::npos || lowerName.find(L"v100") != std::wstring::npos) {
         StringCchCopyW(st.category, ARRAYSIZE(st.category), L"keyboard");
     } else if (lowerName.find(L"headset") != std::wstring::npos || lowerName.find(L"headphone") != std::wstring::npos ||
                lowerName.find(L"airpods") != std::wstring::npos || lowerName.find(L"buds") != std::wstring::npos ||
@@ -577,10 +587,28 @@ static void InferBrandAndCategory(const std::wstring& name, const std::wstring& 
         StringCchCopyW(st.category, ARRAYSIZE(st.category), L"device");
     }
 
-    // Connection type
+    // Connection type - determined by USB VID+PID of the enumerated node.
+    // VGN empirical mapping (verified by plugging/unplugging the cable):
+    //   VID_391D PID_1036 -> USB cable connection (appears only when cable is plugged in)
+    //   VID_391D PID_1A31 -> 2.4G RF receiver (present even when cable is unplugged)
+    //   VID_3837          -> wired (Ace 68 Air 2 is a pure-wired keyboard)
+    bool isVgnPid1036 = (lowerHw.find(L"pid_1036") != std::wstring::npos);
+
     if (lowerHw.find(L"bth") != std::wstring::npos || lowerHw.find(L"bluetooth") != std::wstring::npos) {
         StringCchCopyW(st.connType, ARRAYSIZE(st.connType), L"蓝牙 BLE");
         st.isWired = false;
+    } else if (lowerHw.find(L"vid_391d") != std::wstring::npos) {
+        if (isVgnPid1036) {
+            StringCchCopyW(st.connType, ARRAYSIZE(st.connType), L"USB 有线");
+            st.isWired = true;
+        } else {
+            StringCchCopyW(st.connType, ARRAYSIZE(st.connType), L"2.4G 无线");
+            st.isWired = false;
+        }
+    } else if (lowerHw.find(L"vid_3837") != std::wstring::npos || lowerHw.find(L"vid_258a") != std::wstring::npos) {
+        // VID_3837 verified as wired (Ace 68 Air 2 pure-wired keyboard)
+        StringCchCopyW(st.connType, ARRAYSIZE(st.connType), L"USB 有线");
+        st.isWired = true;
     } else if (lowerHw.find(L"vid_1532") != std::wstring::npos) {
         StringCchCopyW(st.connType, ARRAYSIZE(st.connType), L"2.4G HyperSpeed");
         st.isWired = false;
@@ -595,6 +623,128 @@ static void InferBrandAndCategory(const std::wstring& name, const std::wstring& 
 
 // Cache last known Xiberia headset state by container key so transient RF/HID timeouts never drop the device
 static std::map<std::wstring, State> g_xiberiaLastState;
+
+// Cache last known VGN device state by container key so RF sleep/timeouts never drop the device
+static std::map<std::wstring, State> g_vgnLastState;
+
+// Query VGN Dragonfly-series mouse battery status
+// Strategy: Try multiple Feature Report IDs and offsets. VGN vendor protocol
+// exposes battery via Feature Reports on UsagePage 0xFF00 collections.
+static bool QueryVgnDeviceBattery(HANDLE hDev, bool& outOnline, int& outBat, bool& outCharging) {
+    outOnline = false;
+    outBat = 0;
+    outCharging = false;
+
+    PHIDP_PREPARSED_DATA pData = NULL;
+    if (!HidD_GetPreparsedData(hDev, &pData)) return false;
+
+    HIDP_CAPS caps;
+    if (HidP_GetCaps(pData, &caps) != HIDP_STATUS_SUCCESS) {
+        HidD_FreePreparsedData(pData);
+        return false;
+    }
+
+    // Strategy 1: Feature Report query (try all available Report IDs 0..15)
+    if (caps.FeatureReportByteLength >= 4 && caps.FeatureReportByteLength <= 64) {
+        BYTE featBuf[65] = {0};
+        DWORD bufLen = caps.FeatureReportByteLength;
+
+        for (BYTE rid = 0; rid <= 0x0F; ++rid) {
+            memset(featBuf, 0, sizeof(featBuf));
+            featBuf[0] = rid;
+            if (HidD_GetFeature(hDev, featBuf, bufLen)) {
+                // Look for battery percentage (0..100) at any offset
+                for (int offset = 1; offset < (int)bufLen; ++offset) {
+                    BYTE val = featBuf[offset];
+                    if (val >= 1 && val <= 100) {
+                        // Validate it looks like a real battery value
+                        // (surrounded by plausible bytes, not all zero or all 0xFF)
+                        bool plausible = true;
+                        int zeroCount = 0;
+                        for (int i = 1; i < (int)bufLen; ++i) {
+                            if (featBuf[i] == 0) zeroCount++;
+                        }
+                        if (zeroCount >= (int)bufLen - 2) plausible = false;
+                        if (plausible) {
+                            outBat = val;
+                            outOnline = true;
+                            // VGN Feature report (e.g. [06 00 00 64 64 64 DC 88]) does NOT carry a
+                            // reliable charging-state bit. Empirical testing shows the report is
+                            // identical whether a charger is plugged in or not. So we must NOT
+                            // guess charging status from these bytes. outCharging stays false.
+                            HidD_FreePreparsedData(pData);
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Strategy 2: Send known query command then read Feature Report
+        // VGN protocol may need a write-then-read cycle
+        BYTE queryBuf[65] = {0};
+        // Try writing common vendor battery query patterns
+        const BYTE queries[][6] = {
+            {0x01, 0x00, 0x00, 0x00, 0x00, 0x00},  // Report 1
+            {0x02, 0x00, 0x00, 0x00, 0x00, 0x00},  // Report 2
+            {0x10, 0x00, 0x00, 0x00, 0x00, 0x00},  // Report 16
+        };
+        for (int q = 0; q < 3; ++q) {
+            memset(queryBuf, 0, sizeof(queryBuf));
+            memcpy(queryBuf, queries[q], 6);
+            if (HidD_SetFeature(hDev, queryBuf, bufLen)) {
+                Sleep(20);
+                memset(featBuf, 0, sizeof(featBuf));
+                featBuf[0] = queries[q][0];
+                if (HidD_GetFeature(hDev, featBuf, bufLen)) {
+                    for (int offset = 1; offset < (int)bufLen; ++offset) {
+                        BYTE val = featBuf[offset];
+                        if (val >= 1 && val <= 100) {
+                            int zeroCount = 0;
+                            for (int i = 1; i < (int)bufLen; ++i) {
+                                if (featBuf[i] == 0) zeroCount++;
+                            }
+                            if (zeroCount < (int)bufLen - 2) {
+                                outBat = val;
+                                outOnline = true;
+                                HidD_FreePreparsedData(pData);
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Strategy 3: Try HID Battery UsagePage (0x0006, Usage 0x0001 = Battery Strength)
+    if (caps.UsagePage == 0x0006) {
+        BYTE inputBuf[65] = {0};
+        DWORD bytesRead = 0;
+        if (ReadFile(hDev, inputBuf, caps.InputReportByteLength, &bytesRead, NULL)) {
+            if (bytesRead > 0) {
+                for (int offset = 0; offset < (int)bytesRead; ++offset) {
+                    int val = (int)inputBuf[offset];
+                    if (val == 0x64) val = 100;
+                    if (val >= 1 && val <= 100) {
+                        outBat = val;
+                        outOnline = true;
+                        HidD_FreePreparsedData(pData);
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    HidD_FreePreparsedData(pData);
+
+    // Even if we can't read battery, if this is a mouse/keyboard composite, mark online
+    // (caller will decide whether to keep or discard)
+    return false;
+}
+
+
 
 // Query Xiberia / Actions (VID_36F9) wireless headset status & battery on UsagePage 0xFF90 (Report ID 0x55)
 static bool QueryXiberiaHeadsetStatus(HANDLE hDev, bool& outOnline, int& outBat, bool& outCharging) {
@@ -1179,14 +1329,149 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                         extMap[key] = st;
                     }
                 }
+
+                // Check VGN Dragonfly-series gaming mouse (VID_391D wired, VID_3837 2.4G, VID_258A also used by some models)
+                // Aggregate all VGN interfaces under the same container GUID so we only emit one State per physical device.
+                if (wcsstr(lowerPath, L"vid_391d") || wcsstr(lowerPath, L"vid_3837") || wcsstr(lowerPath, L"vid_258a")) {
+                    GUID containerGuid = {0};
+                    DEVPROPTYPE propType = 0;
+                    std::wstring key = L"VGN_DEFAULT";
+                    if (SetupDiGetDevicePropertyW(hHidInfo, &devInfo, &PKEY_Win_ContainerId, &propType, (PBYTE)&containerGuid, sizeof(GUID), NULL, 0)) {
+                        key = L"EXT_" + GuidToString(containerGuid);
+                    }
+
+                    HANDLE hDev = CreateFileW(pDetail->DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+                    HANDLE hDevRw = CreateFileW(pDetail->DevicePath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+                    bool canRw = (hDevRw != INVALID_HANDLE_VALUE);
+                    HANDLE hUse = (canRw && hDevRw != INVALID_HANDLE_VALUE) ? hDevRw : hDev;
+
+                    // Read caps to know what this interface is useful for
+                    bool haveCaps = false;
+                    HIDP_CAPS caps = {};
+                    if (hUse != INVALID_HANDLE_VALUE) {
+                        PHIDP_PREPARSED_DATA pData = NULL;
+                        if (HidD_GetPreparsedData(hUse, &pData)) {
+                            haveCaps = (HidP_GetCaps(pData, &caps) == HIDP_STATUS_SUCCESS);
+                            HidD_FreePreparsedData(pData);
+                        }
+                    }
+
+                    bool thisHasFeatureReport = haveCaps && caps.FeatureReportByteLength > 0;
+
+                    auto itExisting = extMap.find(key);
+                    if (itExisting == extMap.end()) {
+                        // First interface for this container - create initial state
+                        if (hUse != INVALID_HANDLE_VALUE) {
+                            // Read product name (access=0 handle works even when RW fails)
+                            WCHAR prodName[64] = {0};
+                            if (!HidD_GetProductString(hUse, prodName, sizeof(prodName)) || !prodName[0]) {
+                                HANDLE hProbe = CreateFileW(pDetail->DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+                                if (hProbe != INVALID_HANDLE_VALUE) {
+                                    HidD_GetProductString(hProbe, prodName, sizeof(prodName));
+                                    CloseHandle(hProbe);
+                                }
+                            }
+                            size_t len = wcslen(prodName);
+                            while (len > 0 && (prodName[len - 1] == L' ' || prodName[len - 1] == L'\t')) prodName[--len] = L'\0';
+                            if (!prodName[0]) StringCchCopyW(prodName, ARRAYSIZE(prodName), L"VGN 外设");
+
+                            State st = {};
+                            StringCchCopyW(st.id, ARRAYSIZE(st.id), key.c_str());
+                            StringCchCopyW(st.modelName, ARRAYSIZE(st.modelName), prodName);
+                            StringCchCopyW(st.defaultModelName, ARRAYSIZE(st.defaultModelName), prodName);
+                            InferBrandAndCategory(prodName, lowerPath, st);
+                            st.hasDpi = false;
+                            st.hasPolling = false;
+
+                            bool isMouse = (wcscmp(st.category, L"mouse") == 0);
+                            st.hasBattery = isMouse;
+                            // VGN wired mice (Dragonfly F1/F2 etc.) have an internal battery that charges
+                            // over the USB cable. Any wired USB connection means the mouse is charging.
+                            st.isCharging = isMouse && st.isWired;
+                            st.isConnected = true;
+                            st.battery = st.hasBattery ? LoadCachedBattery(st.id, 85) : 0;
+
+                            g_vgnLastState[key] = st;
+                            extMap[key] = st;
+                        } else {
+                            // Can't even open a handle - create bare placeholder
+                            State st = {};
+                            StringCchCopyW(st.id, ARRAYSIZE(st.id), key.c_str());
+                            StringCchCopyW(st.modelName, ARRAYSIZE(st.modelName), L"VGN 外设");
+                            StringCchCopyW(st.defaultModelName, ARRAYSIZE(st.defaultModelName), L"VGN 外设");
+                            StringCchCopyW(st.brandName, ARRAYSIZE(st.brandName), L"VGN 游戏外设");
+                            StringCchCopyW(st.connType, ARRAYSIZE(st.connType), L"USB 有线");
+                            st.isWired = true;
+                            st.isConnected = true;
+                            st.isCharging = false;
+                            st.hasBattery = false;
+                            st.hasDpi = false;
+                            st.hasPolling = false;
+                            st.battery = 0;
+                            extMap[key] = st;
+                        }
+                    }
+
+                    // SECOND CHANCE: If this interface has Feature Reports (battery-capable),
+                    // use it to query/update battery for the existing state.
+                    // Charging state is NOT overwritten here - it's set once above based on isMouse + isWired.
+                    if (thisHasFeatureReport && canRw) {
+                        State& st = extMap[key];
+                        bool online = false;
+                        int bat = 0;
+                        bool ignoreCharging = false;
+                        if (QueryVgnDeviceBattery(hUse, online, bat, ignoreCharging)) {
+                            if (online && bat > 0) {
+                                st.battery = bat;
+                                SaveCachedBattery(st.id, bat);
+                            }
+                            st.isConnected = true;
+                        }
+                        g_vgnLastState[key] = st;
+                    }
+
+                    if (hDevRw != INVALID_HANDLE_VALUE) CloseHandle(hDevRw);
+                    if (hDev != INVALID_HANDLE_VALUE && hDev != hUse) CloseHandle(hDev);
+                }
             }
             free(pDetail);
         }
         SetupDiDestroyDeviceInfoList(hHidInfo);
     }
 
+    // Deduplicate VGN entries sharing the same product name + category but different ContainerIds.
+    // A VGN mouse exposes two nodes simultaneously when the USB cable is plugged in:
+    //   PID_1A31 (2.4G receiver) + PID_1036 (USB cable). We merge them into ONE entry,
+    // and the wired (isWired) side wins so the UI shows "USB 有线 + charging".
     std::vector<State> out;
+    std::map<std::wstring, int> seenIdx; // key = model+category, value = index in out
     for (auto& kv : extMap) {
+        const State& s = kv.second;
+        bool isVgn = (wcsstr(s.brandName, L"VGN") != nullptr);
+        if (isVgn) {
+            std::wstring mergeKey = std::wstring(s.defaultModelName) + L"|" + s.category;
+            auto it = seenIdx.find(mergeKey);
+            if (it != seenIdx.end()) {
+                State& existing = out[it->second];
+                // Wired side wins: prefer the USB-cable node over the 2.4G receiver node
+                if (s.isWired && !existing.isWired) {
+                    bool keepBattery = existing.hasBattery;
+                    int keepBat = existing.battery;
+                    bool keepCharging = existing.isCharging;
+                    existing = s;                       // take wired connType / isWired
+                    existing.hasBattery = keepBattery || s.hasBattery;
+                    if (keepBat > 0 && keepBat != 85) existing.battery = keepBat;
+                    existing.isCharging = keepCharging || s.isCharging;
+                } else {
+                    if (s.hasBattery && !existing.hasBattery) existing.hasBattery = true;
+                    if (s.battery > 0 && s.battery != 85) existing.battery = s.battery;
+                    if (s.isCharging) existing.isCharging = true;
+                }
+                existing.isConnected = true;
+                continue; // skip adding duplicate
+            }
+            seenIdx[mergeKey] = (int)out.size();
+        }
         out.push_back(std::move(kv.second));
     }
     return out;
