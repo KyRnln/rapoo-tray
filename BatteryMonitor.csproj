@@ -17,7 +17,7 @@
     <SelfContained>true</SelfContained>
     <PublishTrimmed>false</PublishTrimmed>
     <Nullable>enable</Nullable>
-    <ApplicationIcon>..\res\app.ico</ApplicationIcon>
+    <ApplicationIcon>res\app.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
@@ -26,11 +26,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="..\bin\rapoo_core.dll">
+    <None Include="bin\rapoo_core.dll">
       <Link>rapoo_core.dll</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
-    <None Include="..\res\app.ico">
+    <None Include="res\app.ico">
       <Link>res\app.ico</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

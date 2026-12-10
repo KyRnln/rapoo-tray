@@ -131,7 +131,7 @@
 1. **二代 Nordic 架构全功能即插即用**：
    雷柏二代游戏外设（基于 Nordic 54L15 / 3950 方案）在底层报文协议（UsagePage `0xFF00`、Report ID `0x07` 与控制指令集）上完全统一。即使您的设备尚未打标，程序也会自动以 **`通用`** 模式挂载运行，**电量读取、DPI 切换、回报率设置与休眠控制均支持使用**。
 2. **一键提取设备硬件 PID 并提交 PR（仅需 1 行代码）**：
-   插入设备后，直接双击运行项目根目录下的 **`获取鼠标PID.bat`**（或执行 `tools/get_mouse_pid.ps1`），脚本会自动提取硬件 PID 并生成代码片段复制到剪贴板；也可在 PowerShell 中手动执行：
+   插入设备后，执行项目根目录下的 `tools/get_mouse_pid.ps1`，脚本会自动提取硬件 PID 并生成代码片段复制到剪贴板；也可在 PowerShell 中手动执行：
    ```powershell
    Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like "*24AE*" } | Select-Object FriendlyName, InstanceId
    ```

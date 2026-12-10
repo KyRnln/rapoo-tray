@@ -627,6 +627,22 @@ static std::map<std::wstring, State> g_xiberiaLastState;
 // Cache last known VGN device state by container key so RF sleep/timeouts never drop the device
 static std::map<std::wstring, State> g_vgnLastState;
 
+// Per-interface probe cache (device path -> product name + feature report length).
+// Probing requires opening a HID handle and issuing synchronous IO, which contends with the
+// OS input path and causes micro-stutter in games while the mouse is moving fast.
+// So we probe each interface only once and reuse the result on every later scan.
+struct VgnIfaceInfo {
+    std::wstring prod = L"VGN 外设";
+    USHORT featLen = 0;
+};
+static std::map<std::wstring, VgnIfaceInfo> g_vgnIfaceCache;
+
+// Battery refresh throttle for VGN. Each refresh performs several synchronous Feature Report
+// IO operations, so we only do it every 5 minutes and serve the cached value in between.
+// Battery level changes slowly; plug/unplug triggers an immediate rescan via PnP.
+static DWORD g_vgnLastQueryTick = 0;
+static const DWORD VGN_QUERY_INTERVAL_MS = 300000;
+
 // Query VGN Dragonfly-series mouse battery status
 // Strategy: Try multiple Feature Report IDs and offsets. VGN vendor protocol
 // exposes battery via Feature Reports on UsagePage 0xFF00 collections.
@@ -1340,98 +1356,77 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                         key = L"EXT_" + GuidToString(containerGuid);
                     }
 
-                    HANDLE hDev = CreateFileW(pDetail->DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-                    HANDLE hDevRw = CreateFileW(pDetail->DevicePath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-                    bool canRw = (hDevRw != INVALID_HANDLE_VALUE);
-                    HANDLE hUse = (canRw && hDevRw != INVALID_HANDLE_VALUE) ? hDevRw : hDev;
-
-                    // Read caps to know what this interface is useful for
-                    bool haveCaps = false;
-                    HIDP_CAPS caps = {};
-                    if (hUse != INVALID_HANDLE_VALUE) {
-                        PHIDP_PREPARSED_DATA pData = NULL;
-                        if (HidD_GetPreparsedData(hUse, &pData)) {
-                            haveCaps = (HidP_GetCaps(pData, &caps) == HIDP_STATUS_SUCCESS);
-                            HidD_FreePreparsedData(pData);
-                        }
-                    }
-
-                    bool thisHasFeatureReport = haveCaps && caps.FeatureReportByteLength > 0;
-
-                    auto itExisting = extMap.find(key);
-                    if (itExisting == extMap.end()) {
-                        // First interface for this container - create initial state
-                        if (hUse != INVALID_HANDLE_VALUE) {
-                            // Read product name (access=0 handle works even when RW fails)
+                    // Interface capability lookup - cached, so no handle is opened on most scans.
+                    std::wstring cacheKey = lowerPath;
+                    auto itInfo = g_vgnIfaceCache.find(cacheKey);
+                    if (itInfo == g_vgnIfaceCache.end()) {
+                        VgnIfaceInfo info;
+                        HANDLE hDev = CreateFileW(pDetail->DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+                        if (hDev != INVALID_HANDLE_VALUE) {
                             WCHAR prodName[64] = {0};
-                            if (!HidD_GetProductString(hUse, prodName, sizeof(prodName)) || !prodName[0]) {
-                                HANDLE hProbe = CreateFileW(pDetail->DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-                                if (hProbe != INVALID_HANDLE_VALUE) {
-                                    HidD_GetProductString(hProbe, prodName, sizeof(prodName));
-                                    CloseHandle(hProbe);
-                                }
-                            }
+                            HidD_GetProductString(hDev, prodName, sizeof(prodName));
                             size_t len = wcslen(prodName);
                             while (len > 0 && (prodName[len - 1] == L' ' || prodName[len - 1] == L'\t')) prodName[--len] = L'\0';
-                            if (!prodName[0]) StringCchCopyW(prodName, ARRAYSIZE(prodName), L"VGN 外设");
+                            if (prodName[0]) info.prod = prodName;
 
-                            State st = {};
-                            StringCchCopyW(st.id, ARRAYSIZE(st.id), key.c_str());
-                            StringCchCopyW(st.modelName, ARRAYSIZE(st.modelName), prodName);
-                            StringCchCopyW(st.defaultModelName, ARRAYSIZE(st.defaultModelName), prodName);
-                            InferBrandAndCategory(prodName, lowerPath, st);
-                            st.hasDpi = false;
-                            st.hasPolling = false;
-
-                            bool isMouse = (wcscmp(st.category, L"mouse") == 0);
-                            st.hasBattery = isMouse;
-                            // VGN wired mice (Dragonfly F1/F2 etc.) have an internal battery that charges
-                            // over the USB cable. Any wired USB connection means the mouse is charging.
-                            st.isCharging = isMouse && st.isWired;
-                            st.isConnected = true;
-                            st.battery = st.hasBattery ? LoadCachedBattery(st.id, 85) : 0;
-
-                            g_vgnLastState[key] = st;
-                            extMap[key] = st;
-                        } else {
-                            // Can't even open a handle - create bare placeholder
-                            State st = {};
-                            StringCchCopyW(st.id, ARRAYSIZE(st.id), key.c_str());
-                            StringCchCopyW(st.modelName, ARRAYSIZE(st.modelName), L"VGN 外设");
-                            StringCchCopyW(st.defaultModelName, ARRAYSIZE(st.defaultModelName), L"VGN 外设");
-                            StringCchCopyW(st.brandName, ARRAYSIZE(st.brandName), L"VGN 游戏外设");
-                            StringCchCopyW(st.connType, ARRAYSIZE(st.connType), L"USB 有线");
-                            st.isWired = true;
-                            st.isConnected = true;
-                            st.isCharging = false;
-                            st.hasBattery = false;
-                            st.hasDpi = false;
-                            st.hasPolling = false;
-                            st.battery = 0;
-                            extMap[key] = st;
-                        }
-                    }
-
-                    // SECOND CHANCE: If this interface has Feature Reports (battery-capable),
-                    // use it to query/update battery for the existing state.
-                    // Charging state is NOT overwritten here - it's set once above based on isMouse + isWired.
-                    if (thisHasFeatureReport && canRw) {
-                        State& st = extMap[key];
-                        bool online = false;
-                        int bat = 0;
-                        bool ignoreCharging = false;
-                        if (QueryVgnDeviceBattery(hUse, online, bat, ignoreCharging)) {
-                            if (online && bat > 0) {
-                                st.battery = bat;
-                                SaveCachedBattery(st.id, bat);
+                            PHIDP_PREPARSED_DATA pData = NULL;
+                            if (HidD_GetPreparsedData(hDev, &pData)) {
+                                HIDP_CAPS caps = {};
+                                if (HidP_GetCaps(pData, &caps) == HIDP_STATUS_SUCCESS) info.featLen = caps.FeatureReportByteLength;
+                                HidD_FreePreparsedData(pData);
                             }
-                            st.isConnected = true;
+                            CloseHandle(hDev);
                         }
+                        itInfo = g_vgnIfaceCache.emplace(cacheKey, info).first;
+                    }
+                    const VgnIfaceInfo& info = itInfo->second;
+
+                    if (extMap.find(key) == extMap.end()) {
+                        State st = {};
+                        StringCchCopyW(st.id, ARRAYSIZE(st.id), key.c_str());
+                        StringCchCopyW(st.modelName, ARRAYSIZE(st.modelName), info.prod.c_str());
+                        StringCchCopyW(st.defaultModelName, ARRAYSIZE(st.defaultModelName), info.prod.c_str());
+                        InferBrandAndCategory(info.prod, lowerPath, st);
+                        st.hasDpi = false;
+                        st.hasPolling = false;
+
+                        bool isMouse = (wcscmp(st.category, L"mouse") == 0);
+                        st.hasBattery = isMouse;
+                        // VGN wired mice (Dragonfly F1/F2 etc.) have an internal battery that charges
+                        // over the USB cable. Any wired USB connection means the mouse is charging.
+                        st.isCharging = isMouse && st.isWired;
+                        st.isConnected = true;
+                        st.battery = st.hasBattery ? LoadCachedBattery(st.id, 85) : 0;
+
                         g_vgnLastState[key] = st;
+                        extMap[key] = st;
                     }
 
-                    if (hDevRw != INVALID_HANDLE_VALUE) CloseHandle(hDevRw);
-                    if (hDev != INVALID_HANDLE_VALUE && hDev != hUse) CloseHandle(hDev);
+                    // Battery refresh: only on the feature-report interface, and at most every 30s.
+                    // Charging state is NOT overwritten here - it's derived from isMouse + isWired.
+                    bool dueForQuery = (g_vgnLastQueryTick == 0) ||
+                                       ((GetTickCount() - g_vgnLastQueryTick) >= VGN_QUERY_INTERVAL_MS);
+                    if (info.featLen >= 4 && info.featLen <= 64 && dueForQuery) {
+                        HANDLE hRw = CreateFileW(pDetail->DevicePath, GENERIC_READ | GENERIC_WRITE,
+                                                 FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                                                 OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+                        if (hRw != INVALID_HANDLE_VALUE) {
+                            State& st = extMap[key];
+                            bool online = false;
+                            int bat = 0;
+                            bool ignoreCharging = false;
+                            if (QueryVgnDeviceBattery(hRw, online, bat, ignoreCharging)) {
+                                if (online && bat > 0) {
+                                    st.battery = bat;
+                                    SaveCachedBattery(st.id, bat);
+                                }
+                                st.isConnected = true;
+                            }
+                            g_vgnLastState[key] = st;
+                            CloseHandle(hRw);
+                        }
+                        g_vgnLastQueryTick = GetTickCount();
+                    }
                 }
             }
             free(pDetail);
@@ -1590,12 +1585,66 @@ static void CloseRapooSession(ActiveRapooSession* s) {
     delete s;
 }
 
+// Strict full-screen game detection.
+// Only two cases count: a Direct3D full-screen app, or a borderless window that covers an
+// entire monitor. Deliberately NOT using QUNS_BUSY / QUNS_QUIET_HOURS / QUNS_APP from
+// SHQueryUserNotificationState, because "focus assist"/"busy" states would otherwise pause
+// monitoring indefinitely even when no game is running.
+static bool IsGameFullscreen() {
+    HMODULE hShell = GetModuleHandleW(L"shell32.dll");
+    if (!hShell) hShell = LoadLibraryW(L"shell32.dll");
+    if (hShell) {
+        typedef HRESULT (WINAPI *pfnSHQueryUserNotificationState)(int*);
+        pfnSHQueryUserNotificationState pfn = (pfnSHQueryUserNotificationState)GetProcAddress(hShell, "SHQueryUserNotificationState");
+        if (pfn) {
+            int quns = 1;
+            if (SUCCEEDED(pfn(&quns)) && quns == 3 /* QUNS_RUNNING_D3D_FULL_SCREEN */) {
+                return true;
+            }
+        }
+    }
+
+    HWND hFore = GetForegroundWindow();
+    if (!hFore || hFore == GetDesktopWindow() || hFore == GetShellWindow()) return false;
+
+    WCHAR cls[64] = {0};
+    GetClassNameW(hFore, cls, ARRAYSIZE(cls));
+    if (_wcsicmp(cls, L"Progman") == 0 || _wcsicmp(cls, L"WorkerW") == 0 ||
+        _wcsicmp(cls, L"Shell_TrayWnd") == 0 || _wcsicmp(cls, L"Shell_SecondaryTrayWnd") == 0) {
+        return false;
+    }
+
+    RECT rc = {0};
+    if (!GetWindowRect(hFore, &rc)) return false;
+    HMONITOR hMon = MonitorFromWindow(hFore, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi = { sizeof(mi) };
+    if (!GetMonitorInfoW(hMon, &mi)) return false;
+
+    return rc.left <= mi.rcMonitor.left && rc.top <= mi.rcMonitor.top &&
+           rc.right >= mi.rcMonitor.right && rc.bottom >= mi.rcMonitor.bottom;
+}
+
 static DWORD WINAPI HidWorkerThread(LPVOID) {
     std::vector<ActiveRapooSession*> sessions;
     std::vector<State> extDevices;
     DWORD lastExtScanTick = 0;
 
     while (WaitForSingleObject(g_hStopEvent, 0) == WAIT_TIMEOUT) {
+        // While a full-screen game is running, do not touch any device at all: HID enumeration,
+        // Feature Report IO and Rapoo pings all contend with the OS input path and show up as
+        // micro-stutter. Only the stop event and device-change events are honoured here, so the
+        // app still shuts down promptly and rescans right after the game exits.
+        if (IsGameFullscreen()) {
+            HANDLE gamingWait[2] = { g_hStopEvent, g_hDevChangeEvent };
+            DWORD wr = WaitForMultipleObjects(2, gamingWait, FALSE, 5000);
+            if (wr == WAIT_OBJECT_0) break;
+            if (wr == WAIT_OBJECT_0 + 1) {
+                ResetEvent(g_hDevChangeEvent);
+                lastExtScanTick = 0;
+            }
+            continue;
+        }
+
         // 1. Discover all Rapoo endpoint groups and reconcile active sessions
         auto groups = DiscoverAllRapooGroups();
         bool listChanged = false;
@@ -1736,7 +1785,10 @@ static DWORD WINAPI HidWorkerThread(LPVOID) {
 
         // 2. Scan external multi-brand / Bluetooth devices periodically or on PnP change
         DWORD nowTick = GetTickCount();
-        DWORD extInterval = sessions.empty() ? 2500 : 10000;
+        // Full HID enumeration opens handles on every interface, which contends with the OS
+        // input path and shows up as micro-stutter in games. Keep the fallback scan very rare;
+        // plug/unplug still triggers an immediate rescan through the PnP watcher.
+        const DWORD extInterval = 120000;
         if (listChanged || lastExtScanTick == 0 || (nowTick - lastExtScanTick) >= extInterval) {
             auto newExt = DiscoverExternalBatteryDevices();
             bool extDiff = (newExt.size() != extDevices.size());

@@ -10,6 +10,8 @@
 #include <vector>
 #include <string>
 #include <memory>
+#include <map>
+#include <tuple>
 #include <cmath>
 
 #pragma comment(lib, "gdiplus.lib")
@@ -28,7 +30,6 @@ static const WCHAR* VAL_ICON_OFFSET_Y = L"TaskbarBarIconOffsetY";
 static const WCHAR* VAL_BAR_SPACING = L"TaskbarBarSpacing";
 static const WCHAR* VAL_BAR_COLOR = L"TaskbarBarColor";
 static const WCHAR* VAL_FONT_SIZE = L"TaskbarBarFontSize";
-static const UINT_PTR TIMER_UPDATE_POS = 2001;
 
 static HWND g_hWnd = NULL;
 static HWND g_hMainAppWnd = NULL;
@@ -110,6 +111,32 @@ static COLORREF GetSystemAccentColor(bool isDark) {
         return RGB((dColor >> 16) & 0xFF, (dColor >> 8) & 0xFF, dColor & 0xFF);
     }
     return isDark ? RGB(96, 205, 255) : RGB(0, 120, 215);
+}
+
+// Theme / accent cache. Both values only change when the user switches the system theme or the
+// accent color, and those changes already arrive as WM_SETTINGCHANGE / WM_THEMECHANGED /
+// WM_DWMCOLORIZATIONCOLORCHANGED, so the registry is read once per change instead of on every
+// repaint and every position check.
+static bool s_themeCacheValid = false;
+static bool s_cachedDark = true;
+static COLORREF s_cachedAccent = 0;
+
+static void InvalidateThemeCache() {
+    s_themeCacheValid = false;
+}
+
+static bool GetCachedDarkTheme() {
+    if (!s_themeCacheValid) {
+        s_cachedDark = IsSystemDarkTheme();
+        s_cachedAccent = GetSystemAccentColor(s_cachedDark);
+        s_themeCacheValid = true;
+    }
+    return s_cachedDark;
+}
+
+static COLORREF GetCachedAccentColor() {
+    GetCachedDarkTheme();
+    return s_cachedAccent;
 }
 
 static bool LoadEnabledRegistry() {
@@ -412,6 +439,25 @@ static Gdiplus::Font* CreateTextFont(float sizePx, Gdiplus::FontStyle style) {
     if (f->GetLastStatus() == Gdiplus::Ok) return f;
     delete f;
     return new Gdiplus::Font(L"Microsoft YaHei UI", sizePx, style, Gdiplus::UnitPixel);
+}
+
+// Font cache. Building a Gdiplus::Font costs a font-family lookup, and every repaint needs the
+// same few sizes, so fonts are created once per (kind, size, style) and reused. The cache owns
+// them and Cleanup() releases it before GdiplusShutdown.
+static std::map<std::tuple<int, int, int>, std::unique_ptr<Gdiplus::Font>> s_fontCache;
+
+static Gdiplus::Font* GetIconFont(float sizePx) {
+    auto key = std::make_tuple(0, (int)lroundf(sizePx * 10.0f), 0);
+    auto it = s_fontCache.find(key);
+    if (it != s_fontCache.end()) return it->second.get();
+    return s_fontCache.emplace(key, std::unique_ptr<Gdiplus::Font>(CreateFluentIconFont(sizePx))).first->second.get();
+}
+
+static Gdiplus::Font* GetTextFont(float sizePx, Gdiplus::FontStyle style) {
+    auto key = std::make_tuple(1, (int)lroundf(sizePx * 10.0f), (int)style);
+    auto it = s_fontCache.find(key);
+    if (it != s_fontCache.end()) return it->second.get();
+    return s_fontCache.emplace(key, std::unique_ptr<Gdiplus::Font>(CreateTextFont(sizePx, style))).first->second.get();
 }
 
 // Detect full-screen D3D games or borderless full-screen games, avoiding false positives on shell overlays/task switching
@@ -719,8 +765,8 @@ static void RepaintBar() {
 
     HBITMAP oldBmp = (HBITMAP)SelectObject(memDC, hbm);
 
-    bool isDark = IsSystemDarkTheme();
-    COLORREF accentCr = GetSystemAccentColor(isDark);
+    bool isDark = GetCachedDarkTheme();
+    COLORREF accentCr = GetCachedAccentColor();
     BYTE aR = GetRValue(accentCr), aG = GetGValue(accentCr), aB = GetBValue(accentCr);
 
     {
@@ -790,7 +836,7 @@ static void RepaintBar() {
         if (s_showIcon) {
             float glyphPt = (float)S((int)(s_iconSize * 0.82f + 0.5f));
             if (glyphPt < 8.0f) glyphPt = 8.0f;
-            std::unique_ptr<Gdiplus::Font> iconFont(CreateFluentIconFont(glyphPt));
+            Gdiplus::Font* iconFont = GetIconFont(glyphPt);
 
             Gdiplus::RectF iconRect((float)iconX, (float)iconY, (float)iconBox, (float)iconBox);
 
@@ -822,7 +868,7 @@ static void RepaintBar() {
             }
 
             Gdiplus::SolidBrush iconBrush(iconColor);
-            g.DrawString(szIcon, -1, iconFont.get(), iconRect, &sfCenter, &iconBrush);
+            g.DrawString(szIcon, -1, iconFont, iconRect, &sfCenter, &iconBrush);
         }
 
         // 4. Content: Top row = Device Name + Battery %, Bottom row = Battery Progress Bar
@@ -837,8 +883,8 @@ static void RepaintBar() {
         float namePt = (float)S(s_fontSize);
         float pctPt = (float)S((int)(s_fontSize * 0.95f + 0.5f));
         if (pctPt < 8.0f) pctPt = 8.0f;
-        std::unique_ptr<Gdiplus::Font> nameFont(CreateTextFont(namePt, Gdiplus::FontStyleRegular));
-        std::unique_ptr<Gdiplus::Font> pctFont(CreateTextFont(pctPt, Gdiplus::FontStyleBold));
+        Gdiplus::Font* nameFont = GetTextFont(namePt, Gdiplus::FontStyleRegular);
+        Gdiplus::Font* pctFont = GetTextFont(pctPt, Gdiplus::FontStyleBold);
 
         const WCHAR* displayName = st.modelName[0] ? st.modelName : L"无线设备";
 
@@ -857,7 +903,7 @@ static void RepaintBar() {
 
         // Measure percentage text width
         Gdiplus::RectF pctBound;
-        g.MeasureString(szPct, -1, pctFont.get(), Gdiplus::PointF(0, 0), &sfRightTypo, &pctBound);
+        g.MeasureString(szPct, -1, pctFont, Gdiplus::PointF(0, 0), &sfRightTypo, &pctBound);
         float pctTextW = pctBound.Width;
 
         bool showBolt = (st.isConnected && st.isCharging);
@@ -865,7 +911,7 @@ static void RepaintBar() {
         float boltTextW = 0.0f;
         if (showBolt) {
             Gdiplus::RectF boltBound;
-            g.MeasureString(L"⚡", -1, pctFont.get(), Gdiplus::PointF(0, 0), &sfRightTypo, &boltBound);
+            g.MeasureString(L"⚡", -1, pctFont, Gdiplus::PointF(0, 0), &sfRightTypo, &boltBound);
             boltTextW = boltBound.Width;
         }
 
@@ -883,18 +929,18 @@ static void RepaintBar() {
 
         Gdiplus::Color nameColor = isDark ? Gdiplus::Color(255, 240, 244, 248) : Gdiplus::Color(255, 28, 33, 40);
         Gdiplus::SolidBrush nameBrush(nameColor);
-        g.DrawString(displayName, -1, nameFont.get(), nameRect, &sfLeft, &nameBrush);
+        g.DrawString(displayName, -1, nameFont, nameRect, &sfLeft, &nameBrush);
 
         // Draw Percentage text & charging lightning bolt shifted left with clear spacing
         Gdiplus::SolidBrush pctBrush(barColor);
         float pctRight = (float)contentX + (float)contentW;
         Gdiplus::RectF pctRect(pctRight - pctTextW - (float)S(4), (float)topY, pctTextW + (float)S(4), (float)topH);
-        g.DrawString(szPct, -1, pctFont.get(), pctRect, &sfRightTypo, &pctBrush);
+        g.DrawString(szPct, -1, pctFont, pctRect, &sfRightTypo, &pctBrush);
 
         if (showBolt) {
             float boltRight = pctRight - pctTextW - boltGap;
             Gdiplus::RectF boltRect(boltRight - boltTextW - (float)S(6), (float)topY, boltTextW + (float)S(6), (float)topH);
-            g.DrawString(L"⚡", -1, pctFont.get(), boltRect, &sfRightTypo, &pctBrush);
+            g.DrawString(L"⚡", -1, pctFont, boltRect, &sfRightTypo, &pctBrush);
         }
 
         // 5. Bottom row: Battery Progress Bar
@@ -961,18 +1007,6 @@ static LRESULT CALLBACK TaskbarBarWndProc(HWND hWnd, UINT msg, WPARAM wParam, LP
             return 0;
         }
 
-        case WM_CREATE: {
-            SetTimer(hWnd, TIMER_UPDATE_POS, 1000, NULL);
-            return 0;
-        }
-
-        case WM_TIMER: {
-            if (wParam == TIMER_UPDATE_POS) {
-                CheckAndEnsureVisible();
-            }
-            return 0;
-        }
-
         case WM_MOUSEMOVE: {
             if (!s_isHover) {
                 s_isHover = true;
@@ -1017,12 +1051,12 @@ static LRESULT CALLBACK TaskbarBarWndProc(HWND hWnd, UINT msg, WPARAM wParam, LP
         case WM_DWMCOLORIZATIONCOLORCHANGED:
         case WM_SETTINGCHANGE:
         case WM_THEMECHANGED: {
+            InvalidateThemeCache();
             RepaintBar();
             return 0;
         }
 
         case WM_DESTROY: {
-            KillTimer(hWnd, TIMER_UPDATE_POS);
             g_hWnd = NULL;
             return 0;
         }
@@ -1169,7 +1203,7 @@ void CheckAndEnsureVisible() {
         return;
     }
 
-    bool dark = IsSystemDarkTheme();
+    bool dark = GetCachedDarkTheme();
     bool needRepaint = (curX != s_lastPosX || curY != s_lastPosY ||
                         pillW != s_lastPillW || pillH != s_lastPillH ||
                         dark != s_lastDark || !IsWindowVisible(g_hWnd));
@@ -1184,6 +1218,7 @@ void Cleanup() {
         DestroyWindow(g_hWnd);
         g_hWnd = NULL;
     }
+    s_fontCache.clear();
     if (g_gdiplusToken) {
         Gdiplus::GdiplusShutdown(g_gdiplusToken);
         g_gdiplusToken = 0;
@@ -1372,6 +1407,7 @@ void Hide() {
 }
 
 void Invalidate() {
+    InvalidateThemeCache();
     if (s_enabled && !s_inGameMode) {
         if (!g_hWnd || !IsWindow(g_hWnd)) {
             EnsureBarWindowCreated();
