@@ -52,6 +52,18 @@ namespace BatteryMonitor.Models
 
         [MarshalAs(UnmanagedType.I1)]
         public bool IsPinned;
+
+        // Read-only vendor telemetry (never written back to the device)
+        [MarshalAs(UnmanagedType.I1)]
+        public bool HasExtraInfo;
+
+        public int DpiStage;
+        public int LodTenthsMm;
+        public int SleepMinutes;
+        public int DebounceMs;
+
+        [MarshalAs(UnmanagedType.I1)]
+        public bool MotionSync;
     }
 
     public class DeviceModel
@@ -74,6 +86,14 @@ namespace BatteryMonitor.Models
         public bool HasPolling { get; set; } = false;
         public int PollingHz { get; set; } = 1000;
         public bool IsPinned { get; set; } = false;
+
+        // Read-only vendor telemetry
+        public bool HasExtraInfo { get; set; } = false;
+        public int DpiStage { get; set; } = 0;
+        public int LodTenthsMm { get; set; } = 0;
+        public int SleepMinutes { get; set; } = 0;
+        public int DebounceMs { get; set; } = 0;
+        public bool MotionSync { get; set; } = false;
 
         public string BatteryPercentText => $"{Battery}%";
         
@@ -111,7 +131,13 @@ namespace BatteryMonitor.Models
                 DpiY = exp.DpiY,
                 HasPolling = exp.HasPolling,
                 PollingHz = exp.PollingHz,
-                IsPinned = exp.IsPinned
+                IsPinned = exp.IsPinned,
+                HasExtraInfo = exp.HasExtraInfo,
+                DpiStage = exp.DpiStage,
+                LodTenthsMm = exp.LodTenthsMm,
+                SleepMinutes = exp.SleepMinutes,
+                DebounceMs = exp.DebounceMs,
+                MotionSync = exp.MotionSync
             };
         }
     }

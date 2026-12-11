@@ -52,6 +52,12 @@ static void CopyStateToExport(const Device::State& in, DeviceStateExport* out) {
     out->hasPolling = in.hasPolling;
     out->pollingHz = in.pollingHz;
     out->isPinned = in.isPinned;
+    out->hasExtraInfo = in.hasExtraInfo;
+    out->dpiStage = in.dpiStage;
+    out->lodTenthsMm = in.lodTenthsMm;
+    out->sleepMinutes = in.sleepMinutes;
+    out->debounceMs = in.debounceMs;
+    out->motionSync = in.motionSync;
 }
 
 static void UpdateTrayTooltipInternal(const Device::State& state) {

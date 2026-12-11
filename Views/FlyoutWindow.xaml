@@ -34,7 +34,7 @@
                 </Grid>
 
                 <!-- Devices List (Floating solid cards on translucent acrylic canvas) -->
-                <ScrollViewer Grid.Row="1" MaxHeight="400" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer Grid.Row="1" MaxHeight="620" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel x:Name="DeviceListPanel" Padding="10,6" Spacing="8">
                         <!-- Populated dynamically with individual solid cards -->
                     </StackPanel>

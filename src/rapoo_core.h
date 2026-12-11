@@ -31,6 +31,14 @@ typedef struct {
     bool hasPolling;
     int pollingHz;
     bool isPinned;
+
+    // Read-only vendor telemetry
+    bool hasExtraInfo;
+    int dpiStage;
+    int lodTenthsMm;
+    int sleepMinutes;
+    int debounceMs;
+    bool motionSync;
 } DeviceStateExport;
 #pragma pack(pop)
 

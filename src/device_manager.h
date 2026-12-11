@@ -25,6 +25,14 @@ struct State {
     bool hasPolling = false;
     int pollingHz = 1000;
     bool isPinned = false;            // True if this device is at the top slot (primary tray device)
+
+    // Read-only vendor telemetry (never written back to the device)
+    bool hasExtraInfo = false;
+    int dpiStage = 0;                 // 0-based index of the active DPI stage
+    int lodTenthsMm = 0;              // Lift-off distance in 0.1 mm
+    int sleepMinutes = 0;
+    int debounceMs = 0;
+    bool motionSync = false;
 };
 
 typedef void (*StateCallback)(const State& primaryState, DWORD changeMask);

@@ -52,7 +52,7 @@ int GetIconSize();
 void SetIconOffsetY(int offset);
 int GetIconOffsetY();
 
-// Taskbar bar text font size (9 ~ 16, default 11)
+// Taskbar bar text font size (9 ~ 16, default 13)
 void SetFontSize(int size);
 int GetFontSize();
 

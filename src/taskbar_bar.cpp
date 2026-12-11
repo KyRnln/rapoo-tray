@@ -45,7 +45,7 @@ static int s_barSpacing = 2;       // Base 96-DPI spacing between text and progr
 static bool s_showIcon = true;     // Show or hide device category icon (default true)
 static int s_iconSize = 18;        // Base 96-DPI icon size (12 ~ 28, default 18)
 static int s_iconOffsetY = 0;      // Base 96-DPI vertical offset for category icon (-8 ~ 8, default 0)
-static int s_fontSize = 11;        // Base 96-DPI text font size (9 ~ 16, default 11)
+static int s_fontSize = 13;        // Base 96-DPI text font size (9 ~ 16, default 13)
 static int s_iconColorMode = ICON_COLOR_THEME; // 0 = Theme auto (default), 1 = Black, 2 = Accent
 static int s_iconAlign = ICON_ALIGN_LEFT;      // 0 = Left (default), 1 = Right
 static int s_barColorMode = BAR_COLOR_THEME;   // 0 = Theme auto (default), 1 = Black, 2 = Accent
@@ -374,7 +374,7 @@ static void SaveBarColorRegistry(int mode) {
 
 static int LoadFontSizeRegistry() {
     HKEY hKey;
-    DWORD val = 11; // Default 11px
+    DWORD val = 13; // Default 13pt
     if (RegOpenKeyExW(HKEY_CURRENT_USER, REG_SUBKEY, 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
         DWORD type = 0, size = sizeof(DWORD);
         if (RegQueryValueExW(hKey, VAL_FONT_SIZE, NULL, &type, (LPBYTE)&val, &size) == ERROR_SUCCESS) {
@@ -383,7 +383,7 @@ static int LoadFontSizeRegistry() {
         }
         RegCloseKey(hKey);
     }
-    return 11;
+    return 13;
 }
 
 static void SaveFontSizeRegistry(int size) {
@@ -881,10 +881,9 @@ static void RepaintBar() {
 
         // Top row font scaled by personalized font size
         float namePt = (float)S(s_fontSize);
-        float pctPt = (float)S((int)(s_fontSize * 0.95f + 0.5f));
-        if (pctPt < 8.0f) pctPt = 8.0f;
+        float pctPt = namePt; // battery percentage uses the same size as the device name
         Gdiplus::Font* nameFont = GetTextFont(namePt, Gdiplus::FontStyleRegular);
-        Gdiplus::Font* pctFont = GetTextFont(pctPt, Gdiplus::FontStyleBold);
+        Gdiplus::Font* pctFont = GetTextFont(pctPt, Gdiplus::FontStyleRegular);
 
         const WCHAR* displayName = st.modelName[0] ? st.modelName : L"无线设备";
 
@@ -943,31 +942,41 @@ static void RepaintBar() {
             g.DrawString(L"⚡", -1, pctFont, boltRect, &sfRightTypo, &pctBrush);
         }
 
-        // 5. Bottom row: Battery Progress Bar
+        // 5. Bottom row: Battery Progress Bar, drawn exactly like the WinUI ProgressBar used by
+        //    the flyout card: a 1 DIP hairline track centred in a 3 DIP pill-shaped fill.
         int barX = contentX;
         int barW = contentW;
         int barY = topY + topH + spacing;
 
-        // Progress bar background track
-        Gdiplus::GraphicsPath trackPath;
-        Gdiplus::RectF trackRect((float)barX, (float)barY, (float)barW, (float)barH);
-        AddRoundRect(trackPath, trackRect, (float)S(2));
-        Gdiplus::Color trackColor = isDark ? Gdiplus::Color(45, 255, 255, 255) : Gdiplus::Color(28, 0, 0, 0);
-        Gdiplus::SolidBrush trackBrush(trackColor);
-        g.FillPath(&trackBrush, &trackPath);
+        int fillH = barH - S(1);
+        if (fillH < S(1)) fillH = S(1);
+        int trackH = S(1);
+        int trackY = barY + (fillH - trackH) / 2;
 
-        // Progress bar fill
+        // Half pixel offset keeps the integer coordinates on pixel corners, so the 3 DIP fill and
+        // the 1 DIP hairline track stay crisp instead of being smeared over two rows.
+        Gdiplus::PixelOffsetMode prevOffset = g.GetPixelOffsetMode();
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+
+        Gdiplus::Color trackColor = isDark ? Gdiplus::Color(114, 255, 255, 255) : Gdiplus::Color(114, 0, 0, 0);
+        Gdiplus::SolidBrush trackBrush(trackColor);
+        g.FillRectangle(&trackBrush, (float)barX, (float)trackY, (float)barW, (float)trackH);
+
         if (hasBat && st.isConnected && battery > 0) {
+            // Fill colour follows the personalised colour scheme (barColor), exactly like the
+            // flyout card does after the same change.
             float fillW = (float)barW * ((float)battery / 100.0f);
-            if (fillW < (float)S(4)) fillW = (float)S(4);
             if (fillW > (float)barW) fillW = (float)barW;
+            if (fillW < 1.0f) fillW = 1.0f;
 
             Gdiplus::GraphicsPath fillPath;
-            Gdiplus::RectF fillRect((float)barX, (float)barY, fillW, (float)barH);
-            AddRoundRect(fillPath, fillRect, (float)S(2));
+            Gdiplus::RectF fillRect((float)barX, (float)barY, fillW, (float)fillH);
+            AddRoundRect(fillPath, fillRect, (float)fillH / 2.0f);
             Gdiplus::SolidBrush fillBrush(barColor);
             g.FillPath(&fillBrush, &fillPath);
         }
+
+        g.SetPixelOffsetMode(prevOffset);
     }
 
     POINT ptSrc = { 0, 0 };

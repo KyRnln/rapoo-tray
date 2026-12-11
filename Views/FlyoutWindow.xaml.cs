@@ -524,8 +524,27 @@ namespace BatteryMonitor.Views
             int count = DeviceListPanel.Children.Count;
             // DIP dimensions
             int logicalWidth = 340;
-            // Header (48) + cards (count * 88) + footer (44) + vertical padding
-            int logicalHeight = Math.Clamp(48 + (Math.Max(1, count) * 88) + 44, 140, 560);
+
+            // Measure the real card heights: the read-only badge rows (DPI / Hz / LOD / ...) make a
+            // card taller than the old fixed 88 DIP estimate.
+            double cardsHeight = 0;
+            double measureWidth = logicalWidth - 20; // DeviceListPanel padding (10 + 10)
+            foreach (var child in DeviceListPanel.Children)
+            {
+                try
+                {
+                    child.Measure(new Windows.Foundation.Size(measureWidth, double.PositiveInfinity));
+                    cardsHeight += child.DesiredSize.Height;
+                }
+                catch
+                {
+                    cardsHeight += 88;
+                }
+            }
+            if (count > 1) cardsHeight += 8 * (count - 1); // StackPanel Spacing
+
+            // Header (48) + cards + panel padding (12) + footer (44)
+            int logicalHeight = Math.Clamp((int)Math.Ceiling(48 + cardsHeight + 12 + 44), 140, 760);
 
             // Convert DIP to physical pixels for AppWindow.MoveAndResize
             int physicalWidth = (int)Math.Round(logicalWidth * scale);
@@ -868,7 +887,7 @@ namespace BatteryMonitor.Views
             {
                 Text = dev.HasBattery ? $"{dev.Battery}%" : "--",
                 FontSize = 13,
-                FontWeight = Microsoft.UI.Text.FontWeights.Medium,
+                FontWeight = Microsoft.UI.Text.FontWeights.Normal,
                 FontFamily = fontDisplay,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -884,8 +903,8 @@ namespace BatteryMonitor.Views
             Grid.SetRow(headerGrid, 0);
             rootGrid.Children.Add(headerGrid);
 
-            // Row 1: Progress Bar + Badges (DPI, Polling)
-            if (dev.HasBattery || dev.HasDpi || dev.HasPolling)
+            // Row 1: Progress Bar + Badges (DPI, Polling, read-only telemetry)
+            if (dev.HasBattery || dev.HasDpi || dev.HasPolling || dev.HasExtraInfo)
             {
                 var detailsPanel = new StackPanel { Spacing = 6, Margin = new Thickness(0, 8, 0, 0) };
 
@@ -899,37 +918,42 @@ namespace BatteryMonitor.Views
                         HorizontalAlignment = HorizontalAlignment.Stretch
                     };
 
-                    if (isCharging)
-                    {
-                        pbar.Foreground = new SolidColorBrush(chargingGreenColor);
-                    }
-                    else if (dev.Battery <= 15)
-                    {
-                        pbar.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 232, 17, 35)); // Red
-                    }
-                    else if (dev.Battery <= 30)
-                    {
-                        pbar.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 185, 0)); // Amber
-                    }
+                    pbar.Foreground = new SolidColorBrush(GetProgressBarColor(isDark, isCharging));
 
                     detailsPanel.Children.Add(pbar);
                 }
 
-                if (dev.HasDpi || dev.HasPolling)
+                var badges = new List<string>();
+                if (dev.HasDpi)
                 {
-                    var badgesPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 2, 0, 0) };
+                    badges.Add(dev.DpiY > 0 && dev.DpiY != dev.DpiX ? $"DPI {dev.DpiX}×{dev.DpiY}" : $"DPI {dev.DpiX}");
+                }
+                if (dev.HasPolling)
+                {
+                    badges.Add($"{dev.PollingHz} Hz");
+                }
+                if (dev.HasExtraInfo)
+                {
+                    badges.Add($"档位 {dev.DpiStage + 1}");
+                    if (dev.LodTenthsMm > 0) badges.Add($"LOD {dev.LodTenthsMm / 10.0:0.0} mm");
+                    if (dev.SleepMinutes > 0) badges.Add($"休眠 {dev.SleepMinutes} 分钟");
+                    if (dev.DebounceMs > 0) badges.Add($"消抖 {dev.DebounceMs} ms");
+                    badges.Add(dev.MotionSync ? "同步 开" : "同步 关");
+                }
 
-                    if (dev.HasDpi)
+                if (badges.Count > 0)
+                {
+                    var badgeRows = new StackPanel { Spacing = 6, Margin = new Thickness(0, 2, 0, 0) };
+                    for (int i = 0; i < badges.Count; i += 3)
                     {
-                        badgesPanel.Children.Add(CreateBadge($"DPI {dev.DpiX}"));
+                        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                        for (int j = i; j < Math.Min(i + 3, badges.Count); j++)
+                        {
+                            row.Children.Add(CreateBadge(badges[j]));
+                        }
+                        badgeRows.Children.Add(row);
                     }
-
-                    if (dev.HasPolling)
-                    {
-                        badgesPanel.Children.Add(CreateBadge($"{dev.PollingHz} Hz"));
-                    }
-
-                    detailsPanel.Children.Add(badgesPanel);
+                    detailsPanel.Children.Add(badgeRows);
                 }
 
                 Grid.SetRow(detailsPanel, 1);
@@ -938,6 +962,37 @@ namespace BatteryMonitor.Views
 
             cardBorder.Child = rootGrid;
             return cardBorder;
+        }
+
+        // Progress bar fill colour: charging green, otherwise the personalised colour scheme
+        // (0 = follow theme, 1 = black, 2 = system accent) - the same rule the taskbar bar uses.
+        private static Windows.UI.Color GetProgressBarColor(bool isDark, bool isCharging)
+        {
+            if (isCharging)
+            {
+                return isDark ? Windows.UI.Color.FromArgb(255, 34, 197, 94) : Windows.UI.Color.FromArgb(255, 22, 163, 74);
+            }
+
+            int mode = NativeCore.RapooCore_GetBarColorMode();
+            if (mode == 1)
+            {
+                return Windows.UI.Color.FromArgb(255, 0, 0, 0);
+            }
+            if (mode == 2)
+            {
+                try
+                {
+                    var ui = new Windows.UI.ViewManagement.UISettings();
+                    var c = ui.GetColorValue(isDark
+                        ? Windows.UI.ViewManagement.UIColorType.AccentLight1
+                        : Windows.UI.ViewManagement.UIColorType.Accent);
+                    return Windows.UI.Color.FromArgb(255, c.R, c.G, c.B);
+                }
+                catch
+                {
+                }
+            }
+            return isDark ? Windows.UI.Color.FromArgb(255, 240, 244, 248) : Windows.UI.Color.FromArgb(255, 28, 33, 40);
         }
 
         private Border CreateBadge(string text)

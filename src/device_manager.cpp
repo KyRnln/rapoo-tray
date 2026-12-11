@@ -9,6 +9,7 @@ extern "C" {
 #include <vector>
 #include <string>
 #include <map>
+#include <cmath>
 
 #pragma comment(lib, "setupapi.lib")
 #pragma comment(lib, "hid.lib")
@@ -633,134 +634,455 @@ static std::map<std::wstring, State> g_vgnLastState;
 // So we probe each interface only once and reuse the result on every later scan.
 struct VgnIfaceInfo {
     std::wstring prod = L"VGN 外设";
-    USHORT featLen = 0;
+    USHORT usagePage = 0;
+    USHORT inLen = 0;
+    USHORT outLen = 0;
+    // Battery lives on the UsagePage 0xFF02 collection, which carries 17-byte in/out reports.
+    bool isBatteryIface = false;
 };
 static std::map<std::wstring, VgnIfaceInfo> g_vgnIfaceCache;
 
-// Battery refresh throttle for VGN. Each refresh performs several synchronous Feature Report
-// IO operations, so we only do it every 5 minutes and serve the cached value in between.
-// Battery level changes slowly; plug/unplug triggers an immediate rescan via PnP.
-static DWORD g_vgnLastQueryTick = 0;
-static const DWORD VGN_QUERY_INTERVAL_MS = 300000;
+// Battery refresh throttle for VGN. The official client refreshes the battery every 5 seconds;
+// that is too aggressive for a tray app that runs 24/7, so use 60 seconds. The cached value is
+// served in between, and a plug/unplug event triggers an immediate rescan via PnP.
+// The tick is tracked per device: a single global tick meant only the first VGN interface of a
+// scan was ever queried, so every other interface and every other device stayed stale for the
+// whole interval. It is also only advanced after the IO actually ran, so a failed open is retried
+// on the next scan instead of blocking that device for a minute.
+static std::map<std::wstring, DWORD> g_vgnLastQueryTick;
+static std::map<std::wstring, DWORD> g_vgnInfoTick;
+static const DWORD VGN_QUERY_INTERVAL_MS = 60000;
 
-// Query VGN Dragonfly-series mouse battery status
-// Strategy: Try multiple Feature Report IDs and offsets. VGN vendor protocol
-// exposes battery via Feature Reports on UsagePage 0xFF00 collections.
-static bool QueryVgnDeviceBattery(HANDLE hDev, bool& outOnline, int& outBat, bool& outCharging) {
+// Drop the throttle so the next scan queries VGN battery immediately (manual refresh).
+static void ResetVgnQueryThrottle() {
+    g_vgnLastQueryTick.clear();
+    g_vgnInfoTick.clear();
+}
+
+// VGN battery protocol, confirmed against the official V HUB driver (app.asar ->
+// dist/renderer/assets/index-*.js: getCrc / Command.BatteryLevel / voltageToLevel).
+// The battery is NOT exposed through any Feature Report: the only feature-report collection
+// (UsagePage 0xFF04) answers with a constant [06 00 00 64 64 64 DC 88], whose 0x64 bytes are not
+// the battery level. The real value lives on the UsagePage 0xFF02 collection, which uses 17-byte
+// input/output reports with report ID 0x08:
+//   request : [0]=0x08 [1]=cmd [2..15]=0x00 [16]=0x55 - sum([0..15])
+//   response: [0]=0x08 [1]=cmd echo [5]=sub-type [6]=raw level [7]=charging (1 = yes)
+//             [8..9]=voltage mV (BE) [16]=checksum
+// Frame layout (Windows buffer, report id included):
+//   [0]=0x08 [1]=cmd [2]=0 [3]=addrHi [4]=addrLo [5]=len [6..15]=payload [16]=checksum
+// The official driver always runs the full sequence before asking for the battery
+// (JmServe::getOnlineInterval): DeviceOnLine(0x03) -> PCDriverStatus(0x02) -> ReadFlashData(0x08)
+// -> BatteryLevel(0x04). The dongle answers 0x03 on its own, but an idle mouse stays silent on
+// 0x04 until the driver has really talked to it, so a battery-only query fails silently and the
+// tray keeps a stale cached percentage.
+// The read has to be armed before the write, otherwise the response can be missed.
+static const int VGN_REPORT_LEN = 17;
+static const BYTE VGN_REPORT_ID = 0x08;
+static const BYTE VGN_CMD_DRIVER_STATUS = 0x02;
+static const BYTE VGN_CMD_ONLINE = 0x03;
+static const BYTE VGN_CMD_BATTERY = 0x04;
+static const BYTE VGN_CMD_READ_FLASH = 0x08;
+
+static bool VgnChecksumValid(const BYTE* buf) {
+    BYTE sum = 0;
+    for (int i = 0; i < VGN_REPORT_LEN - 1; ++i) sum = (BYTE)(sum + buf[i]);
+    return (BYTE)(0x55 - sum) == buf[VGN_REPORT_LEN - 1];
+}
+
+// Voltage -> percentage table from the official driver (voltageToLevel). Each entry is one 5%
+// step and the value is interpolated linearly between neighbours; above the last entry the level
+// is 100, or 99 while charging. Both the web driver and the desktop client render this converted
+// value, so we do the same and only fall back to the raw gauge byte when no voltage is reported.
+static const int VGN_VOLTAGE_TABLE[] = {
+    3050, 3420, 3480, 3540, 3600, 3660, 3720, 3760, 3800, 3840, 3880,
+    3920, 3940, 3960, 3980, 4000, 4020, 4040, 4060, 4080, 4110
+};
+static const int VGN_VOLTAGE_COUNT = (int)(sizeof(VGN_VOLTAGE_TABLE) / sizeof(VGN_VOLTAGE_TABLE[0]));
+
+static int VgnVoltageToLevel(int voltage, bool charging) {
+    const int last = VGN_VOLTAGE_TABLE[VGN_VOLTAGE_COUNT - 1];
+    double level = 0.0;
+
+    if (voltage > last) {
+        level = charging ? 99.0 : 100.0;
+    } else {
+        int index = -1;
+        for (int i = 0; i < VGN_VOLTAGE_COUNT; ++i) {
+            if (voltage < VGN_VOLTAGE_TABLE[i]) {
+                index = i;
+                break;
+            }
+        }
+        if (index != -1) {
+            if (index == 0) {
+                level = 0.0;
+            } else {
+                double interval = (VGN_VOLTAGE_TABLE[index] - VGN_VOLTAGE_TABLE[index - 1]) / 5.0;
+                level = (voltage - VGN_VOLTAGE_TABLE[index - 1]) / interval + (index - 1) * 5.0;
+            }
+            if (level == 0.0 || level == 15.0) level += 1.0;
+        }
+    }
+
+    return (int)lround(level);
+}
+
+// Official battery smoothing (JmServe Battery module): the displayed level only moves in small
+// steps so it never jumps. On the first frame of a session we start from the live value instead
+// of a persisted one, which is what made the official web driver stick at a stale percentage.
+struct VgnSmoothState {
+    bool inited = false;
+    int display = 0;
+    int fact = 0;
+    int raw = 0;
+    bool charging = false;
+    bool lowBattery = false;
+    int fullCount = 0;
+    bool level1Enable = true;
+    bool level2Enable = false;
+    DWORD lastTick10 = 0;
+    DWORD lastTick60 = 0;
+};
+static std::map<std::wstring, VgnSmoothState> g_vgnSmooth;
+
+static int VgnSmoothLevel(const std::wstring& key, int rawLevel, int voltage, bool charging,
+                          DWORD nowTick) {
+    VgnSmoothState& s = g_vgnSmooth[key];
+
+    int fact = (voltage > 0) ? VgnVoltageToLevel(voltage, charging) : rawLevel;
+    if (fact < 0) fact = 0;
+    if (fact > 100) fact = 100;
+
+    if (!s.inited) {
+        s.inited = true;
+        s.display = fact;
+        s.fact = fact;
+        s.raw = rawLevel;
+        s.charging = charging;
+        s.lastTick10 = nowTick;
+        s.lastTick60 = nowTick;
+        return s.display;
+    }
+
+    s.fact = fact;
+    s.raw = rawLevel;
+    s.charging = charging;
+
+    // level1TimerTick: one step per 10 seconds.
+    DWORD ticks10 = (nowTick - s.lastTick10) / 10000;
+    if (ticks10 > 0) {
+        s.lastTick10 += ticks10 * 10000;
+        for (DWORD i = 0; i < ticks10 && s.level1Enable; ++i) {
+            if (s.charging) {
+                if (fact > s.display && fact < 100) {
+                    if (fact - 10 > s.display) s.display++;
+                    if (s.display >= 85) {
+                        s.level1Enable = false;
+                        s.level2Enable = true;
+                    }
+                }
+            } else {
+                if (fact < s.display && s.display > 0) s.display--;
+            }
+        }
+    }
+
+    // level2TimerTick: one step per 60 seconds.
+    DWORD ticks60 = (nowTick - s.lastTick60) / 60000;
+    if (ticks60 > 0) {
+        s.lastTick60 += ticks60 * 60000;
+        for (DWORD i = 0; i < ticks60 && s.level2Enable; ++i) {
+            if (s.display < 99 && s.charging) s.display++;
+            if (s.display > 100) s.display = 100;
+        }
+    }
+
+    // setDisplayLevel()
+    if (s.display >= 85 && fact >= 95 && s.charging) {
+        s.level1Enable = false;
+        s.level2Enable = true;
+    } else {
+        s.level1Enable = true;
+        s.level2Enable = false;
+    }
+
+    if (!s.charging) {
+        s.fullCount = 0;
+        if (rawLevel == 0) {
+            s.display = 0;
+        } else if (s.display >= 15 && rawLevel <= 15 && !s.lowBattery) {
+            s.lowBattery = true;
+            s.display = 15;
+        }
+    } else {
+        s.lowBattery = false;
+        if (rawLevel == 100) {
+            if (s.fullCount < 10) s.fullCount++;
+            if (s.fullCount == 8) s.display = 100;
+        } else {
+            s.fullCount = 0;
+        }
+    }
+
+    return s.display;
+}
+
+// Build a 17-byte request frame. [3..4] carry the flash address, [5] the length (flash read length
+// or payload length) and [6..] an optional value payload, matching the official driver.
+static void VgnBuildFrame(BYTE* req, BYTE cmd, BYTE addrHi, BYTE addrLo, BYTE len,
+                          const BYTE* payload, int plen) {
+    memset(req, 0, VGN_REPORT_LEN);
+    req[0] = VGN_REPORT_ID;
+    req[1] = cmd;
+    req[3] = addrHi;
+    req[4] = addrLo;
+    req[5] = len;
+    if (payload && plen > 0) {
+        for (int i = 0; i < plen && (6 + i) < VGN_REPORT_LEN - 1; ++i) req[6 + i] = payload[i];
+    }
+    BYTE sum = 0;
+    for (int i = 0; i < VGN_REPORT_LEN - 1; ++i) sum = (BYTE)(sum + req[i]);
+    req[VGN_REPORT_LEN - 1] = (BYTE)(0x55 - sum);
+}
+
+// Send one prebuilt frame and wait for the echo of \`cmd\`. Unrelated broadcasts are skipped until
+// the echo shows up; the read is always armed before the write.
+static bool VgnExchange(HANDLE hDev, const BYTE* req, BYTE cmd, DWORD budgetMs, BYTE* outResp,
+                         bool resend = true) {
+    HANDLE hReadEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    HANDLE hWriteEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!hReadEvent || !hWriteEvent) {
+        if (hReadEvent) CloseHandle(hReadEvent);
+        if (hWriteEvent) CloseHandle(hWriteEvent);
+        return false;
+    }
+
+    // Keep a deeper input queue: the device also broadcasts cmd 0x03 reports, and another process
+    // (the official web driver) may be reading the same interface at the same time.
+    HidD_SetNumInputBuffers(hDev, 64);
+
+    const DWORD resendMs = 400;
+    DWORD start = GetTickCount();
+    DWORD lastSend = 0;
+    bool sentOnce = false;
+    bool readArmed = false;
+    bool result = false;
+
+    BYTE resp[VGN_REPORT_LEN + 1] = {0};
+    OVERLAPPED ovRead = {};
+    ovRead.hEvent = hReadEvent;
+    DWORD got = 0;
+
+    while (!result && (GetTickCount() - start) < budgetMs) {
+        DWORD now = GetTickCount();
+
+        if (!readArmed) {
+            memset(resp, 0, sizeof(resp));
+            got = 0;
+            ZeroMemory(&ovRead, sizeof(ovRead));
+            ovRead.hEvent = hReadEvent;
+            ResetEvent(hReadEvent);
+            if (!ReadFile(hDev, resp, VGN_REPORT_LEN, &got, &ovRead) &&
+                GetLastError() != ERROR_IO_PENDING) {
+                break;
+            }
+            readArmed = true;
+        }
+
+        // Re-send periodically: a competing reader may have consumed the previous response.
+        // Flash reads must not be re-sent: a duplicate request makes the mouse drop the answer.
+        if (!sentOnce || (resend && (now - lastSend) >= resendMs)) {
+            OVERLAPPED ovWrite = {};
+            ovWrite.hEvent = hWriteEvent;
+            ResetEvent(hWriteEvent);
+            DWORD written = 0;
+            BOOL writeOk = WriteFile(hDev, req, VGN_REPORT_LEN, &written, &ovWrite);
+            if (!writeOk && GetLastError() == ERROR_IO_PENDING) {
+                if (WaitForSingleObject(hWriteEvent, 200) == WAIT_OBJECT_0) {
+                    writeOk = GetOverlappedResult(hDev, &ovWrite, &written, FALSE);
+                } else {
+                    CancelIo(hDev);
+                    writeOk = FALSE;
+                }
+            }
+            if (!writeOk || written != (DWORD)VGN_REPORT_LEN) {
+                break;
+            }
+            sentOnce = true;
+            lastSend = now;
+        }
+
+        if (WaitForSingleObject(hReadEvent, 100) != WAIT_OBJECT_0) continue;
+
+        readArmed = false;
+        if (!GetOverlappedResult(hDev, &ovRead, &got, FALSE) || got < (DWORD)VGN_REPORT_LEN) {
+            continue;
+        }
+
+        if (resp[0] != VGN_REPORT_ID || resp[1] != cmd || !VgnChecksumValid(resp)) {
+            continue;
+        }
+
+        memcpy(outResp, resp, VGN_REPORT_LEN);
+        result = true;
+    }
+
+    if (readArmed) {
+        CancelIo(hDev);
+        DWORD dummy = 0;
+        GetOverlappedResult(hDev, &ovRead, &dummy, TRUE); // wait for the abort before closing the event
+    }
+
+    CloseHandle(hReadEvent);
+    CloseHandle(hWriteEvent);
+    return result;
+}
+
+static bool QueryVgnDeviceBattery(HANDLE hDev, const std::wstring& key,
+                                  bool& outOnline, int& outBat, bool& outCharging) {
     outOnline = false;
     outBat = 0;
     outCharging = false;
 
-    PHIDP_PREPARSED_DATA pData = NULL;
-    if (!HidD_GetPreparsedData(hDev, &pData)) return false;
+    BYTE req[VGN_REPORT_LEN];
+    BYTE frame[VGN_REPORT_LEN];
 
-    HIDP_CAPS caps;
-    if (HidP_GetCaps(pData, &caps) != HIDP_STATUS_SUCCESS) {
-        HidD_FreePreparsedData(pData);
-        return false;
-    }
+    // Reproduce the official sequence (JmServe::getOnlineInterval): DeviceOnLine -> PCDriverStatus
+    // -> ReadFlashData -> BatteryLevel. The dongle answers 0x03 on its own, but an idle mouse stays
+    // silent on 0x04 until the driver has really talked to it, which is what made a battery-only
+    // query fail and left the tray showing a stale cached percentage.
+    VgnBuildFrame(req, VGN_CMD_ONLINE, 0, 0, 0, NULL, 0);
+    VgnExchange(hDev, req, VGN_CMD_ONLINE, 600, frame);
 
-    // Strategy 1: Feature Report query (try all available Report IDs 0..15)
-    if (caps.FeatureReportByteLength >= 4 && caps.FeatureReportByteLength <= 64) {
-        BYTE featBuf[65] = {0};
-        DWORD bufLen = caps.FeatureReportByteLength;
+    BYTE driverOnline = 1;
+    VgnBuildFrame(req, VGN_CMD_DRIVER_STATUS, 0, 0, 1, &driverOnline, 1);
+    VgnExchange(hDev, req, VGN_CMD_DRIVER_STATUS, 500, frame);
 
-        for (BYTE rid = 0; rid <= 0x0F; ++rid) {
-            memset(featBuf, 0, sizeof(featBuf));
-            featBuf[0] = rid;
-            if (HidD_GetFeature(hDev, featBuf, bufLen)) {
-                // Look for battery percentage (0..100) at any offset
-                for (int offset = 1; offset < (int)bufLen; ++offset) {
-                    BYTE val = featBuf[offset];
-                    if (val >= 1 && val <= 100) {
-                        // Validate it looks like a real battery value
-                        // (surrounded by plausible bytes, not all zero or all 0xFF)
-                        bool plausible = true;
-                        int zeroCount = 0;
-                        for (int i = 1; i < (int)bufLen; ++i) {
-                            if (featBuf[i] == 0) zeroCount++;
-                        }
-                        if (zeroCount >= (int)bufLen - 2) plausible = false;
-                        if (plausible) {
-                            outBat = val;
-                            outOnline = true;
-                            // VGN Feature report (e.g. [06 00 00 64 64 64 DC 88]) does NOT carry a
-                            // reliable charging-state bit. Empirical testing shows the report is
-                            // identical whether a charger is plugged in or not. So we must NOT
-                            // guess charging status from these bytes. outCharging stays false.
-                            HidD_FreePreparsedData(pData);
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
+    VgnBuildFrame(req, VGN_CMD_READ_FLASH, 0, 0, 10, NULL, 0);
+    VgnExchange(hDev, req, VGN_CMD_READ_FLASH, 900, frame);
 
-        // Strategy 2: Send known query command then read Feature Report
-        // VGN protocol may need a write-then-read cycle
-        BYTE queryBuf[65] = {0};
-        // Try writing common vendor battery query patterns
-        const BYTE queries[][6] = {
-            {0x01, 0x00, 0x00, 0x00, 0x00, 0x00},  // Report 1
-            {0x02, 0x00, 0x00, 0x00, 0x00, 0x00},  // Report 2
-            {0x10, 0x00, 0x00, 0x00, 0x00, 0x00},  // Report 16
-        };
-        for (int q = 0; q < 3; ++q) {
-            memset(queryBuf, 0, sizeof(queryBuf));
-            memcpy(queryBuf, queries[q], 6);
-            if (HidD_SetFeature(hDev, queryBuf, bufLen)) {
-                Sleep(20);
-                memset(featBuf, 0, sizeof(featBuf));
-                featBuf[0] = queries[q][0];
-                if (HidD_GetFeature(hDev, featBuf, bufLen)) {
-                    for (int offset = 1; offset < (int)bufLen; ++offset) {
-                        BYTE val = featBuf[offset];
-                        if (val >= 1 && val <= 100) {
-                            int zeroCount = 0;
-                            for (int i = 1; i < (int)bufLen; ++i) {
-                                if (featBuf[i] == 0) zeroCount++;
-                            }
-                            if (zeroCount < (int)bufLen - 2) {
-                                outBat = val;
-                                outOnline = true;
-                                HidD_FreePreparsedData(pData);
-                                return true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    VgnBuildFrame(req, VGN_CMD_BATTERY, 0, 0, 0, NULL, 0);
+    if (!VgnExchange(hDev, req, VGN_CMD_BATTERY, 1500, frame)) return false;
 
-    // Strategy 3: Try HID Battery UsagePage (0x0006, Usage 0x0001 = Battery Strength)
-    if (caps.UsagePage == 0x0006) {
-        BYTE inputBuf[65] = {0};
-        DWORD bytesRead = 0;
-        if (ReadFile(hDev, inputBuf, caps.InputReportByteLength, &bytesRead, NULL)) {
-            if (bytesRead > 0) {
-                for (int offset = 0; offset < (int)bytesRead; ++offset) {
-                    int val = (int)inputBuf[offset];
-                    if (val == 0x64) val = 100;
-                    if (val >= 1 && val <= 100) {
-                        outBat = val;
-                        outOnline = true;
-                        HidD_FreePreparsedData(pData);
-                        return true;
-                    }
-                }
-            }
-        }
-    }
+    // The frame includes the report id: raw level = frame[6], charging = frame[7] == 1 and
+    // voltage = frame[8..9] big endian (the driver reads the same fields after stripping id 0x08).
+    int rawLevel = (int)frame[6];
+    bool charging = (frame[7] == 1);
+    int voltage = ((int)frame[8] << 8) + (int)frame[9];
 
-    HidD_FreePreparsedData(pData);
+    // Both the official web driver and the desktop client render voltageToLevel(voltage); the raw
+    // gauge byte is only used when no voltage is reported. Keep the same rule so our number tracks
+    // the official UIs instead of sticking on the gauge byte.
+    int bat = (voltage > 0) ? VgnVoltageToLevel(voltage, charging) : rawLevel;
+    if (bat < 1 || bat > 100) return false;
 
-    // Even if we can't read battery, if this is a mouse/keyboard composite, mark online
-    // (caller will decide whether to keep or discard)
-    return false;
+    // Apply the official smoothing so the tray/flyout value never jumps.
+    outBat = VgnSmoothLevel(key, rawLevel, voltage, charging, GetTickCount());
+    outOnline = true;
+    outCharging = charging;
+    return true;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Read-only vendor telemetry. Only ReadFlashData (cmd 0x08) is ever issued here; nothing is
+// written back to the mouse.
+// ---------------------------------------------------------------------------------------------
+struct VgnInfo {
+    bool valid = false;
+    int reportRateHz = 0;
+    int dpiStage = 0;
+    int dpiX = 0;
+    int dpiY = 0;
+    int lodTenthsMm = 0;
+    int sleepMinutes = 0;
+    int debounceMs = 0;
+    bool motionSync = false;
+};
 
+static std::map<std::wstring, VgnInfo> g_vgnInfoCache;
+
+// EEPROM telemetry only changes when the user reconfigures the mouse, so read it rarely.
+static const DWORD VGN_INFO_INTERVAL_MS = 600000;
+
+static bool VgnReadFlashBlock(HANDLE hDev, int addr, BYTE* out10) {
+    BYTE req[VGN_REPORT_LEN];
+    BYTE frame[VGN_REPORT_LEN];
+    VgnBuildFrame(req, VGN_CMD_READ_FLASH, (BYTE)((addr >> 8) & 0xFF), (BYTE)(addr & 0xFF), 10, NULL, 0);
+    if (!VgnExchange(hDev, req, VGN_CMD_READ_FLASH, 1500, frame, false)) return false;
+    memcpy(out10, frame + 6, 10);
+    return true;
+}
+
+// 3955 sensor: dpi = (raw + 1) * step, doubled by the two flag bits (official eepromValueToDpi).
+static int VgnDpiFromRaw(int raw, int ex) {
+    int v = raw + 1;
+    if (ex & 1) v *= 2;
+    if (ex & 2) v *= 2;
+    return v;
+}
+
+static bool QueryVgnDeviceInfo(HANDLE hDev, VgnInfo& out) {
+    BYTE b0[10] = {0}, b10[10] = {0}, b160[10] = {0}, b170[10] = {0};
+    if (!VgnReadFlashBlock(hDev, 0, b0)) return false;
+    if (!VgnReadFlashBlock(hDev, 10, b10)) return false;
+    if (!VgnReadFlashBlock(hDev, 160, b160)) return false;
+    if (!VgnReadFlashBlock(hDev, 170, b170)) return false;
+
+    BYTE dpi[40] = {0};
+    for (int i = 0; i < 4; ++i) {
+        BYTE blk[10] = {0};
+        if (!VgnReadFlashBlock(hDev, 6912 + i * 10, blk)) return false;
+        memcpy(dpi + i * 10, blk, 10);
+    }
+
+    VgnInfo info;
+    int rr = b0[0];
+    info.reportRateHz = (rr >= 16) ? (rr * 125) : (rr > 0 ? 1000 / rr : 0);
+
+    int stage = b0[4];
+    if (stage < 0 || stage > 5) stage = 0;
+    info.dpiStage = stage;
+
+    int off = stage * 6;
+    int exX = dpi[off + 4] & 3;
+    int highX = (dpi[off + 4] & 12) >> 2;
+    int rawX = dpi[off] + (dpi[off + 1] << 8) + (highX << 16);
+    int exY = (dpi[off + 4] & 48) >> 4;
+    int highY = (dpi[off + 4] & 192) >> 6;
+    int rawY = dpi[off + 2] + (dpi[off + 3] << 8) + (highY << 16);
+    info.dpiX = VgnDpiFromRaw(rawX, exX);
+    info.dpiY = VgnDpiFromRaw(rawY, exY);
+
+    int lodIdx = b10[0];
+    info.lodTenthsMm = (lodIdx >= 1 && lodIdx <= 11) ? (6 + lodIdx) : 0;
+    info.debounceMs = b160[9];
+    info.motionSync = (b170[1] == 1);
+    info.sleepMinutes = b170[3];
+    info.valid = true;
+
+    out = info;
+    return true;
+}
+
+static void ApplyVgnInfo(State& st, const VgnInfo& info) {
+    if (!info.valid) return;
+    st.hasExtraInfo = true;
+    st.dpiStage = info.dpiStage;
+    if (info.dpiX > 0) {
+        st.hasDpi = true;
+        st.dpiLevel = info.dpiStage + 1;
+        st.dpiX = info.dpiX;
+        st.dpiY = info.dpiY;
+    }
+    if (info.reportRateHz > 0) {
+        st.hasPolling = true;
+        st.pollingHz = info.reportRateHz;
+    }
+    st.lodTenthsMm = info.lodTenthsMm;
+    st.sleepMinutes = info.sleepMinutes;
+    st.debounceMs = info.debounceMs;
+    st.motionSync = info.motionSync;
+}
 
 // Query Xiberia / Actions (VID_36F9) wireless headset status & battery on UsagePage 0xFF90 (Report ID 0x55)
 static bool QueryXiberiaHeadsetStatus(HANDLE hDev, bool& outOnline, int& outBat, bool& outCharging) {
@@ -1372,7 +1694,14 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                             PHIDP_PREPARSED_DATA pData = NULL;
                             if (HidD_GetPreparsedData(hDev, &pData)) {
                                 HIDP_CAPS caps = {};
-                                if (HidP_GetCaps(pData, &caps) == HIDP_STATUS_SUCCESS) info.featLen = caps.FeatureReportByteLength;
+                                if (HidP_GetCaps(pData, &caps) == HIDP_STATUS_SUCCESS) {
+                                    info.usagePage = caps.UsagePage;
+                                    info.inLen = caps.InputReportByteLength;
+                                    info.outLen = caps.OutputReportByteLength;
+                                    info.isBatteryIface = (caps.UsagePage == 0xFF02 &&
+                                                           caps.InputReportByteLength >= 17 &&
+                                                           caps.OutputReportByteLength >= 17);
+                                }
                                 HidD_FreePreparsedData(pData);
                             }
                             CloseHandle(hDev);
@@ -1402,11 +1731,20 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                         extMap[key] = st;
                     }
 
-                    // Battery refresh: only on the feature-report interface, and at most every 30s.
-                    // Charging state is NOT overwritten here - it's derived from isMouse + isWired.
-                    bool dueForQuery = (g_vgnLastQueryTick == 0) ||
-                                       ((GetTickCount() - g_vgnLastQueryTick) >= VGN_QUERY_INTERVAL_MS);
-                    if (info.featLen >= 4 && info.featLen <= 64 && dueForQuery) {
+                    // Re-apply the cached read-only telemetry on every scan so the flyout keeps
+                    // showing DPI / report rate / LOD even when no query is due.
+                    {
+                        auto itVI = g_vgnInfoCache.find(key);
+                        if (itVI != g_vgnInfoCache.end()) ApplyVgnInfo(extMap[key], itVI->second);
+                    }
+
+                    // Battery refresh: only on the UsagePage 0xFF02 interface, and at most once
+                    // per device per interval. A successful query also overwrites the charging
+                    // flag, which is otherwise only guessed from isWired.
+                    DWORD& lastQueryTick = g_vgnLastQueryTick[key];
+                    bool dueForQuery = (lastQueryTick == 0) ||
+                                       ((GetTickCount() - lastQueryTick) >= VGN_QUERY_INTERVAL_MS);
+                    if (info.isBatteryIface && dueForQuery) {
                         HANDLE hRw = CreateFileW(pDetail->DevicePath, GENERIC_READ | GENERIC_WRITE,
                                                  FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                                                  OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
@@ -1414,18 +1752,43 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                             State& st = extMap[key];
                             bool online = false;
                             int bat = 0;
-                            bool ignoreCharging = false;
-                            if (QueryVgnDeviceBattery(hRw, online, bat, ignoreCharging)) {
+                            bool charging = false;
+                            bool queried = QueryVgnDeviceBattery(hRw, key, online, bat, charging);
+                            if (queried) {
                                 if (online && bat > 0) {
                                     st.battery = bat;
                                     SaveCachedBattery(st.id, bat);
                                 }
+                                // The protocol reports the charging flag, so it wins over the
+                                // "wired means charging" guess made when the state was created.
+                                st.isCharging = charging;
                                 st.isConnected = true;
+
+                                // Read-only EEPROM telemetry (DPI, report rate, LOD ...). Only
+                                // attempted while the mouse is awake, i.e. right after a
+                                // successful battery query.
+                                DWORD& infoTick = g_vgnInfoTick[key];
+                                if (infoTick == 0 || (GetTickCount() - infoTick) >= VGN_INFO_INTERVAL_MS) {
+                                    VgnInfo vi;
+                                    if (QueryVgnDeviceInfo(hRw, vi)) {
+                                        g_vgnInfoCache[key] = vi;
+                                        ApplyVgnInfo(st, vi);
+                                        infoTick = GetTickCount();
+                                    } else {
+                                        // The mouse was asleep: retry on the next scan instead of
+                                        // waiting the full interval.
+                                        infoTick = GetTickCount() - VGN_INFO_INTERVAL_MS + 30000;
+                                    }
+                                }
                             }
                             g_vgnLastState[key] = st;
                             CloseHandle(hRw);
+                            // Full interval after a successful read. After a failure the device was
+                            // probably asleep or another process consumed the response, so leave
+                            // the throttle due and retry on the next scan instead of locking the
+                            // device out for 5 minutes.
+                            lastQueryTick = queried ? GetTickCount() : 0;
                         }
-                        g_vgnLastQueryTick = GetTickCount();
                     }
                 }
             }
@@ -1448,6 +1811,7 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
             auto it = seenIdx.find(mergeKey);
             if (it != seenIdx.end()) {
                 State& existing = out[it->second];
+                State prev = existing;
                 // Wired side wins: prefer the USB-cable node over the 2.4G receiver node
                 if (s.isWired && !existing.isWired) {
                     bool keepBattery = existing.hasBattery;
@@ -1461,6 +1825,24 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                     if (s.hasBattery && !existing.hasBattery) existing.hasBattery = true;
                     if (s.battery > 0 && s.battery != 85) existing.battery = s.battery;
                     if (s.isCharging) existing.isCharging = true;
+                }
+                if (!existing.hasExtraInfo && prev.hasExtraInfo) {
+                    existing.hasExtraInfo = true;
+                    existing.dpiStage = prev.dpiStage;
+                    existing.lodTenthsMm = prev.lodTenthsMm;
+                    existing.sleepMinutes = prev.sleepMinutes;
+                    existing.debounceMs = prev.debounceMs;
+                    existing.motionSync = prev.motionSync;
+                    if (!existing.hasDpi && prev.hasDpi) {
+                        existing.hasDpi = true;
+                        existing.dpiLevel = prev.dpiLevel;
+                        existing.dpiX = prev.dpiX;
+                        existing.dpiY = prev.dpiY;
+                    }
+                    if (!existing.hasPolling && prev.hasPolling) {
+                        existing.hasPolling = true;
+                        existing.pollingHz = prev.pollingHz;
+                    }
                 }
                 existing.isConnected = true;
                 continue; // skip adding duplicate
@@ -1786,9 +2168,10 @@ static DWORD WINAPI HidWorkerThread(LPVOID) {
         // 2. Scan external multi-brand / Bluetooth devices periodically or on PnP change
         DWORD nowTick = GetTickCount();
         // Full HID enumeration opens handles on every interface, which contends with the OS
-        // input path and shows up as micro-stutter in games. Keep the fallback scan very rare;
-        // plug/unplug still triggers an immediate rescan through the PnP watcher.
-        const DWORD extInterval = 120000;
+        // input path and shows up as micro-stutter in games, so it stays rare (measured ~15 ms of
+        // CPU per pass) and is skipped entirely while a full-screen game is running. Plug/unplug
+        // still triggers an immediate rescan through the PnP watcher.
+        const DWORD extInterval = 60000;
         if (listChanged || lastExtScanTick == 0 || (nowTick - lastExtScanTick) >= extInterval) {
             auto newExt = DiscoverExternalBatteryDevices();
             bool extDiff = (newExt.size() != extDevices.size());
@@ -1798,7 +2181,17 @@ static DWORD WINAPI HidWorkerThread(LPVOID) {
                         newExt[i].isConnected != extDevices[i].isConnected ||
                         newExt[i].isCharging != extDevices[i].isCharging ||
                         newExt[i].battery != extDevices[i].battery ||
-                        wcscmp(newExt[i].modelName, extDevices[i].modelName) != 0) {
+                        wcscmp(newExt[i].modelName, extDevices[i].modelName) != 0 ||
+                        newExt[i].hasDpi != extDevices[i].hasDpi ||
+                        newExt[i].dpiX != extDevices[i].dpiX ||
+                        newExt[i].dpiStage != extDevices[i].dpiStage ||
+                        newExt[i].hasPolling != extDevices[i].hasPolling ||
+                        newExt[i].pollingHz != extDevices[i].pollingHz ||
+                        newExt[i].hasExtraInfo != extDevices[i].hasExtraInfo ||
+                        newExt[i].lodTenthsMm != extDevices[i].lodTenthsMm ||
+                        newExt[i].sleepMinutes != extDevices[i].sleepMinutes ||
+                        newExt[i].debounceMs != extDevices[i].debounceMs ||
+                        newExt[i].motionSync != extDevices[i].motionSync) {
                         extDiff = true;
                         break;
                     }
@@ -1864,6 +2257,8 @@ static DWORD WINAPI HidWorkerThread(LPVOID) {
                 }
                 SendRapooUnlock(s->hControl);
             }
+            // Manual refresh must not be swallowed by the VGN battery throttle.
+            ResetVgnQueryThrottle();
             extDevices = DiscoverExternalBatteryDevices();
             lastExtScanTick = GetTickCount();
             RebuildDeviceList(sessions, extDevices, CHANGE_BATTERY | CHANGE_POLLING | CHANGE_LIST);
