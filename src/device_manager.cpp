@@ -997,6 +997,9 @@ struct VgnInfo {
     int sleepMinutes = 0;
     int debounceMs = 0;
     bool motionSync = false;
+    bool angleEnabled = false;              // EEPROM addr 175, Angle
+    bool angleTuneValid = false;            // EEPROM addr 189 / 191 validity pattern (0x55)
+    int angleTune = 0;                      // signed 8-bit angle fine-tune from EEPROM addr 189
 };
 
 static std::map<std::wstring, VgnInfo> g_vgnInfoCache;
@@ -1022,11 +1025,14 @@ static int VgnDpiFromRaw(int raw, int ex) {
 }
 
 static bool QueryVgnDeviceInfo(HANDLE hDev, VgnInfo& out) {
-    BYTE b0[10] = {0}, b10[10] = {0}, b160[10] = {0}, b170[10] = {0};
+    BYTE b0[10] = {0}, b10[10] = {0}, b160[10] = {0}, b170[10] = {0}, b189[10] = {0};
     if (!VgnReadFlashBlock(hDev, 0, b0)) return false;
     if (!VgnReadFlashBlock(hDev, 10, b10)) return false;
     if (!VgnReadFlashBlock(hDev, 160, b160)) return false;
     if (!VgnReadFlashBlock(hDev, 170, b170)) return false;
+    // Angle fine-tune lives at 189/191. Treat this block as optional so a transient failure does
+    // not hide the other read-only telemetry.
+    bool hasAngleTuneBlock = VgnReadFlashBlock(hDev, 189, b189);
 
     BYTE dpi[40] = {0};
     for (int i = 0; i < 4; ++i) {
@@ -1058,6 +1064,22 @@ static bool QueryVgnDeviceInfo(HANDLE hDev, VgnInfo& out) {
     info.debounceMs = b160[9];
     info.motionSync = (b170[1] == 1);
     info.sleepMinutes = b170[3];
+
+    // The "sensor angle" toggle shown by the official driver is AngleTuneState (EEPROM addr 191),
+    // not the separate Angle snapping flag at addr 175. AngleTune / AngleTuneState are guarded by
+    // (value + next & 0xFF) == 0x55; the tune value itself is a signed byte.
+    info.angleEnabled = (b170[5] == 1); // fallback: Angle snapping flag
+    if (hasAngleTuneBlock) {
+        bool tuneValid = ((b189[0] + b189[1]) & 0xFF) == 0x55 &&
+                         ((b189[2] + b189[3]) & 0xFF) == 0x55;
+        if (tuneValid) {
+            info.angleTuneValid = true;
+            info.angleTune = (b189[0] >= 128) ? ((int)b189[0] - 256) : (int)b189[0];
+            info.angleEnabled = (b189[2] == 1);
+        } else if (b189[2] == 1) {
+            info.angleEnabled = true;
+        }
+    }
     info.valid = true;
 
     out = info;
@@ -1082,6 +1104,9 @@ static void ApplyVgnInfo(State& st, const VgnInfo& info) {
     st.sleepMinutes = info.sleepMinutes;
     st.debounceMs = info.debounceMs;
     st.motionSync = info.motionSync;
+    st.angleEnabled = info.angleEnabled;
+    st.angleTuneValid = info.angleTuneValid;
+    st.angleTune = info.angleTune;
 }
 
 // Query Xiberia / Actions (VID_36F9) wireless headset status & battery on UsagePage 0xFF90 (Report ID 0x55)
@@ -1833,6 +1858,9 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                     existing.sleepMinutes = prev.sleepMinutes;
                     existing.debounceMs = prev.debounceMs;
                     existing.motionSync = prev.motionSync;
+                    existing.angleEnabled = prev.angleEnabled;
+                    existing.angleTuneValid = prev.angleTuneValid;
+                    existing.angleTune = prev.angleTune;
                     if (!existing.hasDpi && prev.hasDpi) {
                         existing.hasDpi = true;
                         existing.dpiLevel = prev.dpiLevel;
@@ -2191,7 +2219,10 @@ static DWORD WINAPI HidWorkerThread(LPVOID) {
                         newExt[i].lodTenthsMm != extDevices[i].lodTenthsMm ||
                         newExt[i].sleepMinutes != extDevices[i].sleepMinutes ||
                         newExt[i].debounceMs != extDevices[i].debounceMs ||
-                        newExt[i].motionSync != extDevices[i].motionSync) {
+                        newExt[i].motionSync != extDevices[i].motionSync ||
+                        newExt[i].angleEnabled != extDevices[i].angleEnabled ||
+                        newExt[i].angleTuneValid != extDevices[i].angleTuneValid ||
+                        newExt[i].angleTune != extDevices[i].angleTune) {
                         extDiff = true;
                         break;
                     }

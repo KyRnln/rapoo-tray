@@ -64,6 +64,14 @@ namespace BatteryMonitor.Models
 
         [MarshalAs(UnmanagedType.I1)]
         public bool MotionSync;
+
+        [MarshalAs(UnmanagedType.I1)]
+        public bool AngleEnabled;
+
+        [MarshalAs(UnmanagedType.I1)]
+        public bool AngleTuneValid;
+
+        public int AngleTune;
     }
 
     public class DeviceModel
@@ -94,6 +102,9 @@ namespace BatteryMonitor.Models
         public int SleepMinutes { get; set; } = 0;
         public int DebounceMs { get; set; } = 0;
         public bool MotionSync { get; set; } = false;
+        public bool AngleEnabled { get; set; } = false;
+        public bool AngleTuneValid { get; set; } = false;
+        public int AngleTune { get; set; } = 0;
 
         public string BatteryPercentText => $"{Battery}%";
         
@@ -137,7 +148,10 @@ namespace BatteryMonitor.Models
                 LodTenthsMm = exp.LodTenthsMm,
                 SleepMinutes = exp.SleepMinutes,
                 DebounceMs = exp.DebounceMs,
-                MotionSync = exp.MotionSync
+                MotionSync = exp.MotionSync,
+                AngleEnabled = exp.AngleEnabled,
+                AngleTuneValid = exp.AngleTuneValid,
+                AngleTune = exp.AngleTune
             };
         }
     }

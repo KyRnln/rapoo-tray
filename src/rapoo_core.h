@@ -39,6 +39,9 @@ typedef struct {
     int sleepMinutes;
     int debounceMs;
     bool motionSync;
+    bool angleEnabled;
+    bool angleTuneValid;
+    int angleTune;
 } DeviceStateExport;
 #pragma pack(pop)
 

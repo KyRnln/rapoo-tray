@@ -58,6 +58,9 @@ static void CopyStateToExport(const Device::State& in, DeviceStateExport* out) {
     out->sleepMinutes = in.sleepMinutes;
     out->debounceMs = in.debounceMs;
     out->motionSync = in.motionSync;
+    out->angleEnabled = in.angleEnabled;
+    out->angleTuneValid = in.angleTuneValid;
+    out->angleTune = in.angleTune;
 }
 
 static void UpdateTrayTooltipInternal(const Device::State& state) {

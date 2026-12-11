@@ -33,6 +33,9 @@ struct State {
     int sleepMinutes = 0;
     int debounceMs = 0;
     bool motionSync = false;
+    bool angleEnabled = false;              // Angle snapping (EEPROM addr 175)
+    bool angleTuneValid = false;            // angle fine-tune validity pattern
+    int angleTune = 0;                      // signed fine-tune value (EEPROM addr 189)
 };
 
 typedef void (*StateCallback)(const State& primaryState, DWORD changeMask);

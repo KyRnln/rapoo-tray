@@ -84,6 +84,16 @@ namespace BatteryMonitor.Views
             var windowId = Microsoft.UI.Win32Interop.GetWindowIdFromWindow(hWnd);
             _appWindow = AppWindow.GetFromWindowId(windowId);
 
+            // Title bar icon: unpackaged WinUI windows do not always pick up the exe icon.
+            try
+            {
+                var iconPath = System.IO.Path.Combine(AppContext.BaseDirectory, "res", "app.ico");
+                if (System.IO.File.Exists(iconPath)) _appWindow.SetIcon(iconPath);
+            }
+            catch
+            {
+            }
+
             uint dpi = GetDpiForWindow(hWnd);
             if (dpi == 0) dpi = 96;
             double scale = dpi / 96.0;
@@ -479,6 +489,18 @@ namespace BatteryMonitor.Views
             };
 
             var stack = new StackPanel { Spacing = 14 };
+
+            var logoPath = System.IO.Path.Combine(AppContext.BaseDirectory, "res", "about-logo.png");
+            if (System.IO.File.Exists(logoPath))
+            {
+                stack.Children.Add(new Microsoft.UI.Xaml.Controls.Image
+                {
+                    Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(logoPath)),
+                    Height = 140,
+                    Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform,
+                    HorizontalAlignment = HorizontalAlignment.Left
+                });
+            }
 
             stack.Children.Add(new TextBlock
             {

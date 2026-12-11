@@ -236,6 +236,15 @@ namespace BatteryMonitor.Views
             var windowId = Win32Interop.GetWindowIdFromWindow(_hWnd);
             _appWindow = AppWindow.GetFromWindowId(windowId);
 
+            try
+            {
+                var iconPath = System.IO.Path.Combine(AppContext.BaseDirectory, "res", "app.ico");
+                if (System.IO.File.Exists(iconPath)) _appWindow.SetIcon(iconPath);
+            }
+            catch
+            {
+            }
+
             if (_appWindow.Presenter is OverlappedPresenter presenter)
             {
                 presenter.IsResizable = false;
@@ -923,35 +932,70 @@ namespace BatteryMonitor.Views
                     detailsPanel.Children.Add(pbar);
                 }
 
-                var badges = new List<string>();
-                if (dev.HasDpi)
+                // Order: 档位, 回报率, DPI, LOD, 休眠, 同步, 角度, 消抖.
+                var badges = new List<(string Text, Windows.UI.Color? Color, Windows.UI.Color? Border)>();
+                if (dev.HasExtraInfo)
                 {
-                    badges.Add(dev.DpiY > 0 && dev.DpiY != dev.DpiX ? $"DPI {dev.DpiX}×{dev.DpiY}" : $"DPI {dev.DpiX}");
+                    badges.Add(($"档位 {dev.DpiStage + 1}", null, null));
                 }
                 if (dev.HasPolling)
                 {
-                    badges.Add($"{dev.PollingHz} Hz");
+                    // 8000 Hz = red text + red border, 1000 Hz = theme colour, <=500 Hz = green.
+                    Windows.UI.Color? hzColor = null;
+                    Windows.UI.Color? hzBorder = null;
+                    if (dev.PollingHz == 8000)
+                    {
+                        hzColor = Windows.UI.Color.FromArgb(255, 232, 17, 35);
+                        hzBorder = hzColor;
+                    }
+                    else if (dev.PollingHz <= 500)
+                    {
+                        hzColor = Windows.UI.Color.FromArgb(255, 22, 163, 74);
+                    }
+                    badges.Add(($"{dev.PollingHz} Hz", hzColor, hzBorder));
+                }
+                if (dev.HasDpi)
+                {
+                    badges.Add((dev.DpiY > 0 && dev.DpiY != dev.DpiX ? $"DPI {dev.DpiX}×{dev.DpiY}" : $"DPI {dev.DpiX}", null, null));
                 }
                 if (dev.HasExtraInfo)
                 {
-                    badges.Add($"档位 {dev.DpiStage + 1}");
-                    if (dev.LodTenthsMm > 0) badges.Add($"LOD {dev.LodTenthsMm / 10.0:0.0} mm");
-                    if (dev.SleepMinutes > 0) badges.Add($"休眠 {dev.SleepMinutes} 分钟");
-                    if (dev.DebounceMs > 0) badges.Add($"消抖 {dev.DebounceMs} ms");
-                    badges.Add(dev.MotionSync ? "同步 开" : "同步 关");
+                    if (dev.LodTenthsMm > 0) badges.Add(($"LOD {dev.LodTenthsMm / 10.0:0.0} mm", null, null));
+                    if (dev.SleepMinutes > 0) badges.Add(($"休眠 {dev.SleepMinutes} 分钟", null, null));
+                    badges.Add((dev.MotionSync ? "同步 开" : "同步 关", null, null));
+
+                    string angleText = dev.AngleEnabled ? "角度 开" : "角度 关";
+                    if (dev.AngleTuneValid)
+                    {
+                        angleText += dev.AngleTune >= 0 ? $" +{dev.AngleTune}" : $" {dev.AngleTune}";
+                    }
+                    badges.Add((angleText, null, null));
+
+                    if (dev.DebounceMs > 0) badges.Add(($"消抖 {dev.DebounceMs} ms", null, null));
                 }
 
                 if (badges.Count > 0)
                 {
-                    var badgeRows = new StackPanel { Spacing = 6, Margin = new Thickness(0, 2, 0, 0) };
-                    for (int i = 0; i < badges.Count; i += 3)
+                    // Pack badges on one line whenever they fit; only wrap when the row overflows.
+                    const double badgeSpacing = 6.0;
+                    const double availableWidth = 312.0; // 340 DIP card minus 14+14 padding
+                    var badgeRows = new StackPanel { Spacing = 4, Margin = new Thickness(0, 2, 0, 0) };
+                    StackPanel? row = null;
+                    double rowWidth = 0;
+                    foreach (var badge in badges)
                     {
-                        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                        for (int j = i; j < Math.Min(i + 3, badges.Count); j++)
+                        var element = CreateBadge(badge.Text, badge.Color, badge.Border);
+                        element.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+                        double badgeWidth = element.DesiredSize.Width;
+                        if (row == null || (rowWidth > 0 && rowWidth + badgeSpacing + badgeWidth > availableWidth))
                         {
-                            row.Children.Add(CreateBadge(badges[j]));
+                            row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = badgeSpacing };
+                            badgeRows.Children.Add(row);
+                            rowWidth = 0;
                         }
-                        badgeRows.Children.Add(row);
+                        if (rowWidth > 0) rowWidth += badgeSpacing;
+                        row.Children.Add(element);
+                        rowWidth += badgeWidth;
                     }
                     detailsPanel.Children.Add(badgeRows);
                 }
@@ -995,19 +1039,25 @@ namespace BatteryMonitor.Views
             return isDark ? Windows.UI.Color.FromArgb(255, 240, 244, 248) : Windows.UI.Color.FromArgb(255, 28, 33, 40);
         }
 
-        private Border CreateBadge(string text)
+        private Border CreateBadge(string text, Windows.UI.Color? foreground = null, Windows.UI.Color? border = null)
         {
             return new Border
             {
                 Background = GetBrush("SubtleFillColorSecondaryBrush", Windows.UI.Color.FromArgb(20, 128, 128, 128)),
+                BorderBrush = border.HasValue
+                    ? new SolidColorBrush(border.Value)
+                    : new SolidColorBrush(Windows.UI.Color.FromArgb(0, 0, 0, 0)),
+                BorderThickness = border.HasValue ? new Thickness(1) : new Thickness(0),
                 CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(6, 2, 6, 2),
+                Padding = new Thickness(5, 2, 5, 2),
                 Child = new TextBlock
                 {
                     Text = text,
                     FontSize = 10,
                     FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"),
-                    Foreground = GetBrush("TextFillColorSecondaryBrush", Windows.UI.Color.FromArgb(180, 128, 128, 128))
+                    Foreground = foreground.HasValue
+                        ? new SolidColorBrush(foreground.Value)
+                        : GetBrush("TextFillColorSecondaryBrush", Windows.UI.Color.FromArgb(180, 128, 128, 128))
                 }
             };
         }
