@@ -146,82 +146,109 @@ namespace BatteryMonitor.Views
 
             AddHeader("个性化设置");
 
-            // 1. 常驻进度条开关
             var toggleBar = CreateRightToggleSwitch(NativeCore.RapooCore_IsBarEnabled());
             toggleBar.Toggled += (s, e) =>
             {
                 NativeCore.RapooCore_SetBarEnabled(toggleBar.IsOn);
                 SaveRegDword("ShowTaskbarBar", toggleBar.IsOn ? 1 : 0);
             };
-            ContentArea.Children.Add(CreateSettingCard("显示任务栏常驻进度条", toggleBar));
+            ContentArea.Children.Add(CreateSettingCard("在任务栏显示设备电量", toggleBar));
+
+            var displayMode = new ComboBox { Width = 240 };
+            displayMode.Items.Add("图标 + 百分比（默认）");
+            displayMode.Items.Add("仅百分比");
+            displayMode.Items.Add("仅图标");
+            displayMode.SelectedIndex = !NativeCore.RapooCore_IsBarShowIcon() ? 1 :
+                NativeCore.RapooCore_IsBarShowPercent() ? 0 : 2;
+            ToolTipService.SetToolTip(displayMode, "宽度自动适配。悬停查看设备名称和电量，点击打开设备列表。");
+            ContentArea.Children.Add(CreateSettingCard("显示内容", displayMode));
 
             // 2. 停靠位置
             var posCombo = new ComboBox
             {
                 Width = 240,
-                SelectedIndex = Math.Clamp(NativeCore.RapooCore_GetBarPosition(), 0, 2)
             };
             posCombo.Items.Add("靠左侧 (小组件)");
             posCombo.Items.Add("居中空白区域");
             posCombo.Items.Add("靠右侧 (系统托盘)");
+            posCombo.SelectedIndex = Math.Clamp(NativeCore.RapooCore_GetBarPosition(), 0, 2);
             posCombo.SelectionChanged += (s, e) =>
             {
                 NativeCore.RapooCore_SetBarPosition(posCombo.SelectedIndex);
                 SaveRegDword("TaskbarBarPosition", posCombo.SelectedIndex);
             };
-            ContentArea.Children.Add(CreateSettingCard("常驻进度条位置", posCombo));
+            ContentArea.Children.Add(CreateSettingCard("任务栏停靠位置", posCombo));
 
-            // 3. 宽度调节
-            int curWidth = NativeCore.RapooCore_GetBarWidth();
-            var widthSlider = new Slider
+            // 3. 同时显示的设备数量（1~5）
+            int curDeviceCount = Math.Clamp(NativeCore.RapooCore_GetBarDeviceCount(), 1, 5);
+            var deviceCountBox = new NumberBox
             {
-                Minimum = 100,
-                Maximum = 280,
-                StepFrequency = 5,
-                Value = curWidth > 0 ? curWidth : 140,
-                Width = 200
+                Minimum = 1,
+                Maximum = 5,
+                SmallChange = 1,
+                LargeChange = 1,
+                Value = curDeviceCount,
+                Width = 140,
+                SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
             };
-            var widthValueText = new TextBlock { Text = $"{widthSlider.Value} px", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
-            var widthPanel = new StackPanel { Orientation = Orientation.Horizontal };
-            widthPanel.Children.Add(widthSlider);
-            widthPanel.Children.Add(widthValueText);
-
-            widthSlider.ValueChanged += (s, e) =>
+            bool updatingDeviceCount = false;
+            deviceCountBox.ValueChanged += (s, e) =>
             {
-                int val = (int)e.NewValue;
-                widthValueText.Text = $"{val} px";
-                NativeCore.RapooCore_SetBarWidth(val);
-                SaveRegDword("TaskbarBarWidth", val);
+                if (updatingDeviceCount || double.IsNaN(e.NewValue)) return;
+                int count = Math.Clamp((int)Math.Round(e.NewValue), 1, 5);
+                if (!e.NewValue.Equals((double)count))
+                {
+                    updatingDeviceCount = true;
+                    deviceCountBox.Value = count;
+                    updatingDeviceCount = false;
+                }
+                NativeCore.RapooCore_SetBarDeviceCount(count);
+                SaveRegDword("TaskbarBarDeviceCount", count);
             };
-            ContentArea.Children.Add(CreateSettingCard("进度条宽度调节", widthPanel));
+            var deviceCountHint = new TextBlock
+            {
+                Text = "按设备管理中的排序显示，最多 5 个；实际设备不足时只显示现有设备",
+                FontSize = 11,
+                Foreground = GetBrush("TextFillColorSecondaryBrush", Windows.UI.Color.FromArgb(180, 128, 128, 128)),
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Right,
+                MaxWidth = 360,
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
+            var deviceCountPanel = new StackPanel
+            {
+                Orientation = Orientation.Vertical,
+                Spacing = 4,
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
+            deviceCountPanel.Children.Add(deviceCountBox);
+            deviceCountPanel.Children.Add(deviceCountHint);
+            ContentArea.Children.Add(CreateSettingCard("同时显示的设备数量", deviceCountPanel));
 
-            // 4. 设备图标 (大小调节 + 显示/隐藏开关)
+
             int curIconSize = NativeCore.RapooCore_GetBarIconSize();
             var iconSizeSlider = new Slider
             {
                 Minimum = 12,
                 Maximum = 28,
                 StepFrequency = 1,
-                Value = curIconSize > 0 ? curIconSize : 18,
+                Value = curIconSize > 0 ? curIconSize : 16,
                 Width = 200
             };
             var iconSizeText = new TextBlock
             {
                 Text = $"{iconSizeSlider.Value} px",
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(10, 0, 14, 0)
+                Margin = new Thickness(0, 0, 10, 0)
             };
-            var showIconToggle = CreateRightToggleSwitch(NativeCore.RapooCore_IsBarShowIcon());
-            iconSizeSlider.IsEnabled = showIconToggle.IsOn;
 
             var iconSizePanel = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            iconSizePanel.Children.Add(iconSizeSlider);
             iconSizePanel.Children.Add(iconSizeText);
-            iconSizePanel.Children.Add(showIconToggle);
+            iconSizePanel.Children.Add(iconSizeSlider);
 
             iconSizeSlider.ValueChanged += (s, e) =>
             {
@@ -230,16 +257,9 @@ namespace BatteryMonitor.Views
                 NativeCore.RapooCore_SetBarIconSize(val);
                 SaveRegDword("TaskbarBarIconSize", val);
             };
-            showIconToggle.Toggled += (s, e) =>
-            {
-                bool show = showIconToggle.IsOn;
-                iconSizeSlider.IsEnabled = show;
-                NativeCore.RapooCore_SetBarShowIcon(show);
-                SaveRegDword("TaskbarBarShowIcon", show ? 1 : 0);
-            };
-            ContentArea.Children.Add(CreateSettingCard("设备图标", iconSizePanel));
+            ContentArea.Children.Add(CreateSettingCard("设备图标大小", iconSizePanel));
 
-            // 5. 设备图标上下偏移
+            // 7. 设备图标上下偏移
             int curOffsetY = NativeCore.RapooCore_GetBarIconOffsetY();
             var offsetSlider = new Slider
             {
@@ -249,10 +269,10 @@ namespace BatteryMonitor.Views
                 Value = curOffsetY,
                 Width = 200
             };
-            var offsetText = new TextBlock { Text = $"{offsetSlider.Value} px", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
+            var offsetText = new TextBlock { Text = $"{offsetSlider.Value} px", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
             var offsetPanel = new StackPanel { Orientation = Orientation.Horizontal };
-            offsetPanel.Children.Add(offsetSlider);
             offsetPanel.Children.Add(offsetText);
+            offsetPanel.Children.Add(offsetSlider);
 
             offsetSlider.ValueChanged += (s, e) =>
             {
@@ -263,20 +283,20 @@ namespace BatteryMonitor.Views
             };
             ContentArea.Children.Add(CreateSettingCard("设备图标上下偏移", offsetPanel));
 
-            // 6. 字体文本大小
+            // 8. 字体文本大小
             int curFontSize = NativeCore.RapooCore_GetBarFontSize();
             var fontSizeSlider = new Slider
             {
                 Minimum = 9,
                 Maximum = 16,
                 StepFrequency = 1,
-                Value = curFontSize > 0 ? curFontSize : 11,
+                Value = curFontSize > 0 ? curFontSize : 15,
                 Width = 200
             };
-            var fontSizeText = new TextBlock { Text = $"{fontSizeSlider.Value} pt", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
+            var fontSizeText = new TextBlock { Text = $"{fontSizeSlider.Value} pt", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
             var fontSizePanel = new StackPanel { Orientation = Orientation.Horizontal };
-            fontSizePanel.Children.Add(fontSizeSlider);
             fontSizePanel.Children.Add(fontSizeText);
+            fontSizePanel.Children.Add(fontSizeSlider);
 
             fontSizeSlider.ValueChanged += (s, e) =>
             {
@@ -285,9 +305,8 @@ namespace BatteryMonitor.Views
                 NativeCore.RapooCore_SetBarFontSize(val);
                 SaveRegDword("TaskbarBarFontSize", val);
             };
-            ContentArea.Children.Add(CreateSettingCard("字体文本大小", fontSizePanel));
+            ContentArea.Children.Add(CreateSettingCard("电量数字大小", fontSizePanel));
 
-            // 7. 文本与进度条上下间距
             int curSpacing = NativeCore.RapooCore_GetBarSpacing();
             var spacingSlider = new Slider
             {
@@ -297,29 +316,28 @@ namespace BatteryMonitor.Views
                 Value = curSpacing >= 0 ? curSpacing : 2,
                 Width = 200
             };
-            var spacingText = new TextBlock { Text = $"{spacingSlider.Value} px", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
+            var spacingText = new TextBlock { Text = $"{spacingSlider.Value} px", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
             var spacingPanel = new StackPanel { Orientation = Orientation.Horizontal };
-            spacingPanel.Children.Add(spacingSlider);
             spacingPanel.Children.Add(spacingText);
+            spacingPanel.Children.Add(spacingSlider);
 
             spacingSlider.ValueChanged += (s, e) =>
             {
                 int val = (int)e.NewValue;
                 spacingText.Text = $"{val} px";
                 NativeCore.RapooCore_SetBarSpacing(val);
-                SaveRegDword("TaskbarBarSpacing", val);
             };
-            ContentArea.Children.Add(CreateSettingCard("进度条上下间距", spacingPanel));
+            ContentArea.Children.Add(CreateSettingCard("图标、数字与闪电间距", spacingPanel));
 
-            // 8. 设备图标颜色
+            // 10. 设备图标颜色
             var iconColorCombo = new ComboBox
             {
                 Width = 240,
-                SelectedIndex = Math.Clamp(NativeCore.RapooCore_GetBarIconColorMode(), 0, 2)
             };
             iconColorCombo.Items.Add("跟随系统主题 (默认)");
             iconColorCombo.Items.Add("纯黑色");
             iconColorCombo.Items.Add("系统强调色");
+            iconColorCombo.SelectedIndex = Math.Clamp(NativeCore.RapooCore_GetBarIconColorMode(), 0, 2);
             iconColorCombo.SelectionChanged += (s, e) =>
             {
                 NativeCore.RapooCore_SetBarIconColorMode(iconColorCombo.SelectedIndex);
@@ -327,21 +345,65 @@ namespace BatteryMonitor.Views
             };
             ContentArea.Children.Add(CreateSettingCard("设备图标颜色", iconColorCombo));
 
-            // 9. 进度条电量颜色
             var barColorCombo = new ComboBox
             {
                 Width = 240,
-                SelectedIndex = Math.Clamp(NativeCore.RapooCore_GetBarColorMode(), 0, 2)
             };
             barColorCombo.Items.Add("跟随系统主题 (默认)");
             barColorCombo.Items.Add("纯黑色");
             barColorCombo.Items.Add("系统强调色");
+            barColorCombo.SelectedIndex = Math.Clamp(NativeCore.RapooCore_GetBarColorMode(), 0, 2);
             barColorCombo.SelectionChanged += (s, e) =>
             {
                 NativeCore.RapooCore_SetBarColorMode(barColorCombo.SelectedIndex);
                 SaveRegDword("TaskbarBarColor", barColorCombo.SelectedIndex);
             };
-            ContentArea.Children.Add(CreateSettingCard("进度条电量颜色", barColorCombo));
+            ToolTipService.SetToolTip(barColorCombo, "电量 ≤ 20% 显示橙色，≤ 10% 显示红色，充电时显示绿色闪电。");
+            ContentArea.Children.Add(CreateSettingCard("电量数字颜色", barColorCombo));
+
+            void UpdateDisplayControls()
+            {
+                iconSizeSlider.IsEnabled = offsetSlider.IsEnabled = iconColorCombo.IsEnabled = displayMode.SelectedIndex != 1;
+                fontSizeSlider.IsEnabled = barColorCombo.IsEnabled = displayMode.SelectedIndex != 2;
+            }
+            UpdateDisplayControls();
+            displayMode.SelectionChanged += (sender, args) =>
+            {
+                if (displayMode.SelectedIndex < 0) return;
+                bool showIcon = displayMode.SelectedIndex != 1;
+                bool showPercent = displayMode.SelectedIndex != 2;
+                if (showIcon) NativeCore.RapooCore_SetBarShowIcon(true);
+                NativeCore.RapooCore_SetBarShowPercent(showPercent);
+                if (!showIcon) NativeCore.RapooCore_SetBarShowIcon(false);
+                UpdateDisplayControls();
+            };
+
+            int curBarOffsetY = Math.Clamp(NativeCore.RapooCore_GetBarOffsetY(), -16, 16);
+            var barOffsetSlider = new Slider
+            {
+                Minimum = -16,
+                Maximum = 16,
+                StepFrequency = 1,
+                Value = curBarOffsetY,
+                Width = 200
+            };
+            var barOffsetText = new TextBlock
+            {
+                Text = FormatBarOffset(curBarOffsetY),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 0)
+            };
+            var barOffsetPanel = new StackPanel { Orientation = Orientation.Horizontal };
+            barOffsetPanel.Children.Add(barOffsetText);
+            barOffsetPanel.Children.Add(barOffsetSlider);
+            barOffsetSlider.ValueChanged += (s, e) =>
+            {
+                int val = (int)e.NewValue;
+                barOffsetText.Text = FormatBarOffset(val);
+                NativeCore.RapooCore_SetBarOffsetY(val);
+                SaveRegDword("TaskbarBarOffsetY", val);
+            };
+            ContentArea.Children.Add(CreateSettingCard("整体上下偏移", barOffsetPanel));
         }
 
         private void LoadDevicesPage()
@@ -461,6 +523,14 @@ namespace BatteryMonitor.Views
             };
             ContentArea.Children.Add(CreateSettingCard("开机自动启动", autoStartToggle));
 
+            // 打开日志文件
+            var openLogBtn = new Button
+            {
+                Content = "打开日志文件"
+            };
+            openLogBtn.Click += (s, e) => OpenLogFile();
+            ContentArea.Children.Add(CreateSettingCard("运行日志 (app.log)", openLogBtn));
+
             // 退出应用
             var exitBtn = new Button
             {
@@ -471,6 +541,43 @@ namespace BatteryMonitor.Views
                 App.ExitApplication();
             };
             ContentArea.Children.Add(CreateSettingCard("退出 Battery Monitor", exitBtn));
+        }
+
+        /// <summary>
+        /// 用系统默认程序打开原生日志 app.log；文件尚未生成时回退打开日志所在目录。
+        /// </summary>
+        private void OpenLogFile()
+        {
+            try
+            {
+                string dir = AppLog.LogDirectory;
+                string appLog = System.IO.Path.Combine(dir, "app.log");
+                AppLog.Info("SETTINGS", "用户点击「打开日志文件」，目标=" + appLog);
+
+                if (System.IO.File.Exists(appLog))
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(appLog)
+                    {
+                        UseShellExecute = true
+                    });
+                    AppLog.Info("SETTINGS", "已调用系统默认程序打开 app.log");
+                    return;
+                }
+
+                AppLog.Warn("SETTINGS", "app.log 不存在，改为打开日志目录: " + dir);
+                if (!System.IO.Directory.Exists(dir))
+                {
+                    System.IO.Directory.CreateDirectory(dir);
+                }
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + dir + "\"")
+                {
+                    UseShellExecute = true
+                });
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("SETTINGS", "打开日志文件失败", ex);
+            }
         }
 
         private void LoadAboutPage()
@@ -519,7 +626,7 @@ namespace BatteryMonitor.Views
 
             stack.Children.Add(new TextBlock
             {
-                Text = "特性亮点:\n• 100% 官方 Windows 11 云母 (Mica) 与亚克力 (Acrylic) 材质，告别白底与闪烁\n• Windows 11 任务栏常驻电量指示，随心调节宽度、位置、字号与间距\n• 多设备智能分类显示，支持 DPI、回报率与充电状态实时展现",
+                Text = "特性亮点:\n• 100% 官方 Windows 11 云母 (Mica) 与亚克力 (Acrylic) 材质，告别白底与闪烁\n• 任务栏以图标和百分比显示电量，悬停查看设备名称\n• 多设备智能分类显示，支持 DPI、回报率与充电状态实时展现",
                 Foreground = GetBrush("TextFillColorTertiaryBrush", Windows.UI.Color.FromArgb(120, 128, 128, 128)),
                 FontSize = 12,
                 LineHeight = 18
@@ -597,6 +704,12 @@ namespace BatteryMonitor.Views
                 key?.SetValue(name, value, RegistryValueKind.DWord);
             }
             catch { }
+        }
+
+        private static string FormatBarOffset(int offset)
+        {
+            if (offset == 0) return "0 px";
+            return offset > 0 ? $"向上 {offset} px" : $"向下 {-offset} px";
         }
 
         private static readonly string[] LegacyRunNames = new[] { "RapooTray", "rapoo-tray" };

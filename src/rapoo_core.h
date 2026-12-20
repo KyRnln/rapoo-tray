@@ -73,12 +73,18 @@ RAPOO_API void RapooCore_SetBarEnabled(bool enabled);
 RAPOO_API bool RapooCore_IsBarEnabled();
 RAPOO_API void RapooCore_SetBarPosition(int pos);
 RAPOO_API int RapooCore_GetBarPosition();
-RAPOO_API void RapooCore_SetBarWidth(int width);
-RAPOO_API int RapooCore_GetBarWidth();
+
+RAPOO_API void RapooCore_SetBarDeviceCount(int count);
+RAPOO_API int RapooCore_GetBarDeviceCount();
+
+RAPOO_API void RapooCore_SetBarOffsetY(int offset);
+RAPOO_API int RapooCore_GetBarOffsetY();
 RAPOO_API void RapooCore_SetBarSpacing(int spacing);
 RAPOO_API int RapooCore_GetBarSpacing();
 RAPOO_API void RapooCore_SetBarShowIcon(bool show);
 RAPOO_API bool RapooCore_IsBarShowIcon();
+RAPOO_API void RapooCore_SetBarShowPercent(bool show);
+RAPOO_API bool RapooCore_IsBarShowPercent();
 RAPOO_API void RapooCore_SetBarIconSize(int size);
 RAPOO_API int RapooCore_GetBarIconSize();
 RAPOO_API void RapooCore_SetBarIconOffsetY(int offset);

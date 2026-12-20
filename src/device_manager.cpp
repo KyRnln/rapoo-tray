@@ -1,10 +1,13 @@
 #include "device_manager.h"
+#include "zhuaudio_zg4.h"
 extern "C" {
 #include <hidsdi.h>
 }
 #include <setupapi.h>
 #include <devpkey.h>
 #include <strsafe.h>
+#include "bm_log.h"
+#include <cstdio>
 #include <algorithm>
 #include <vector>
 #include <string>
@@ -158,16 +161,27 @@ static int LoadCachedBattery(const WCHAR* devId, int defVal = 100) {
         DWORD type = 0, size = sizeof(DWORD);
         if (RegQueryValueExW(hKey, devId, NULL, &type, (LPBYTE)&val, &size) == ERROR_SUCCESS) {
             RegCloseKey(hKey);
-            if (val >= 1 && val <= 100) return (int)val;
+            if (val >= 1 && val <= 100) {
+                BMLOG_DEBUG("DEVICE", "电量缓存命中 设备=%ls 电量=%d", devId, (int)val);
+                return (int)val;
+            }
+            BMLOG_WARN("DEVICE", "电量缓存值越界 设备=%ls 原值=%d，改用默认 %d",
+                devId, (int)val, defVal);
         } else {
             RegCloseKey(hKey);
         }
     }
+    BMLOG_DEBUG("DEVICE", "电量缓存未命中 设备=%ls，使用默认 %d", devId, defVal);
     return defVal;
 }
 
 static void SaveCachedBattery(const WCHAR* devId, int battery) {
-    if (!devId || !devId[0] || battery < 1 || battery > 100) return;
+    if (!devId || !devId[0] || battery < 1 || battery > 100) {
+        BMLOG_TRACE("DEVICE", "跳过保存电量缓存 设备=%ls 电量=%d（空 id 或越界）",
+            devId ? devId : L"(null)", battery);
+        return;
+    }
+    BMLOG_DEBUG("DEVICE", "保存电量缓存 设备=%ls 电量=%d", devId, battery);
     HKEY hKey;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_BAT_SUBKEY, 0, NULL, 0, KEY_WRITE, NULL, &hKey, NULL) == ERROR_SUCCESS) {
         DWORD val = (DWORD)battery;
@@ -342,8 +356,12 @@ struct ActiveRapooSession {
 
 static bool PingRapooSession(ActiveRapooSession& sess, int& outHz) {
     if (!sess.info.hasTelemetry() || sess.hControl == INVALID_HANDLE_VALUE || sess.hFeature == INVALID_HANDLE_VALUE) {
+        BMLOG_TRACE("DEVICE", "跳过 Rapoo 心跳：会话不完整 设备=%ls telemetry=%d control=%p feature=%p",
+            sess.state.id, (int)sess.info.hasTelemetry(),
+            (void*)sess.hControl, (void*)sess.hFeature);
         return false;
     }
+    BMLOG_TRACE("DEVICE", "Rapoo 心跳请求 设备=%ls", sess.state.id);
 
     BYTE outBuf[33] = {0};
     DWORD pktSize = Rapoo::BuildReadCommand(Rapoo::BANK_SYSTEM, Rapoo::ADDR_POLLING_HZ, 1, outBuf, sizeof(outBuf));
@@ -375,17 +393,24 @@ static bool PingRapooSession(ActiveRapooSession& sess, int& outHz) {
 
         if (Rapoo::ParseFeatureRead(featBuf, sizeof(featBuf), 1, &readVal)) {
             outHz = Rapoo::CodeToPollingHz(readVal);
+            BMLOG_DEBUG("DEVICE", "Rapoo 心跳成功 设备=%ls 回报率=%dHz 原始码=%u",
+                sess.state.id, outHz, (unsigned)readVal);
             return true;
         }
         bool isBusy = (featBuf[0] == 0x02) || (featBuf[0] == Rapoo::REPORT_ID_FEATURE && featBuf[1] == 0x02);
         if (!isBusy) break;
     }
 
+    BMLOG_DEBUG("DEVICE", "Rapoo 心跳无响应（可能休眠）设备=%ls", sess.state.id);
     return false;
 }
 
 static void SendRapooUnlock(HANDLE hControl) {
-    if (hControl == INVALID_HANDLE_VALUE) return;
+    if (hControl == INVALID_HANDLE_VALUE) {
+        BMLOG_DEBUG("DEVICE", "跳过 Rapoo 解锁：控制句柄无效");
+        return;
+    }
+    BMLOG_DEBUG("DEVICE", "发送 Rapoo 只读解锁握手 (0xA5 0xA3)");
     BYTE buf[33] = {0};
     DWORD written = 0;
     OVERLAPPED uOv = {0};
@@ -415,7 +440,10 @@ static std::vector<RapooEndpointGroup> DiscoverAllRapooGroups() {
     HidD_GetHidGuid(&hidGuid);
 
     HDEVINFO hDevInfo = SetupDiGetClassDevsW(&hidGuid, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
-    if (hDevInfo == INVALID_HANDLE_VALUE) return {};
+    if (hDevInfo == INVALID_HANDLE_VALUE) {
+        BMLOG_LASTERROR(BmLog::Level::Error, "DEVICE", "SetupDiGetClassDevsW(HID)");
+        return {};
+    }
 
     SP_DEVICE_INTERFACE_DATA devData = {0};
     devData.cbSize = sizeof(SP_DEVICE_INTERFACE_DATA);
@@ -527,8 +555,13 @@ static void InferBrandAndCategory(const std::wstring& name, const std::wstring& 
     std::wstring lowerHw = hwid;
     for (auto& c : lowerHw) c = towlower(c);
 
+    const bool isZhuAudio = lowerName.find(L"zhuaudio") != std::wstring::npos ||
+                            lowerName.find(L"竹林鸟") != std::wstring::npos;
+
     // Brand detection
-    if (lowerHw.find(L"vid_046d") != std::wstring::npos || lowerName.find(L"logi") != std::wstring::npos || lowerName.find(L"g pro") != std::wstring::npos) {
+    if (isZhuAudio) {
+        StringCchCopyW(st.brandName, ARRAYSIZE(st.brandName), L"竹林鸟 ZhuAudio");
+    } else if (lowerHw.find(L"vid_046d") != std::wstring::npos || lowerName.find(L"logi") != std::wstring::npos || lowerName.find(L"g pro") != std::wstring::npos) {
         StringCchCopyW(st.brandName, ARRAYSIZE(st.brandName), L"罗技 Logitech");
     } else if (lowerHw.find(L"vid_36f9") != std::wstring::npos || lowerName.find(L"xiberia") != std::wstring::npos || lowerName.find(L"西伯利亚") != std::wstring::npos) {
         StringCchCopyW(st.brandName, ARRAYSIZE(st.brandName), L"西伯利亚 Xiberia");
@@ -559,7 +592,9 @@ static void InferBrandAndCategory(const std::wstring& name, const std::wstring& 
     }
 
     // Category detection
-    if (lowerName.find(L"mouse") != std::wstring::npos || lowerName.find(L"鼠标") != std::wstring::npos ||
+    if (isZhuAudio) {
+        StringCchCopyW(st.category, ARRAYSIZE(st.category), L"headset");
+    } else if (lowerName.find(L"mouse") != std::wstring::npos || lowerName.find(L"鼠标") != std::wstring::npos ||
         lowerName.find(L"viper") != std::wstring::npos || lowerName.find(L"superlight") != std::wstring::npos ||
         lowerName.find(L"mx master") != std::wstring::npos || lowerName.find(L"mx anywhere") != std::wstring::npos ||
         lowerName.find(L"orochi") != std::wstring::npos || lowerName.find(L"deathadder") != std::wstring::npos ||
@@ -624,9 +659,6 @@ static void InferBrandAndCategory(const std::wstring& name, const std::wstring& 
 
 // Cache last known Xiberia headset state by container key so transient RF/HID timeouts never drop the device
 static std::map<std::wstring, State> g_xiberiaLastState;
-
-// Cache last known VGN device state by container key so RF sleep/timeouts never drop the device
-static std::map<std::wstring, State> g_vgnLastState;
 
 // Per-interface probe cache (device path -> product name + feature report length).
 // Probing requires opening a HID handle and issuing synchronous IO, which contends with the
@@ -849,9 +881,14 @@ static void VgnBuildFrame(BYTE* req, BYTE cmd, BYTE addrHi, BYTE addrLo, BYTE le
 // the echo shows up; the read is always armed before the write.
 static bool VgnExchange(HANDLE hDev, const BYTE* req, BYTE cmd, DWORD budgetMs, BYTE* outResp,
                          bool resend = true) {
+    BMLOG_TRACE("VGN", "VGN 交换开始 cmd=0x%02X 预算=%lums 允许重发=%d 请求=%s",
+        (unsigned)cmd, (unsigned long)budgetMs, (int)resend,
+        BmLog::HexString(req, VGN_REPORT_LEN).c_str());
+
     HANDLE hReadEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
     HANDLE hWriteEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!hReadEvent || !hWriteEvent) {
+        BMLOG_LASTERROR(BmLog::Level::Error, "VGN", "CreateEvent(overlapped VGN)");
         if (hReadEvent) CloseHandle(hReadEvent);
         if (hWriteEvent) CloseHandle(hWriteEvent);
         return false;
@@ -884,6 +921,8 @@ static bool VgnExchange(HANDLE hDev, const BYTE* req, BYTE cmd, DWORD budgetMs, 
             ResetEvent(hReadEvent);
             if (!ReadFile(hDev, resp, VGN_REPORT_LEN, &got, &ovRead) &&
                 GetLastError() != ERROR_IO_PENDING) {
+                DWORD rdErr = GetLastError();
+                BMLOG_ERROR("VGN", "VGN 读请求失败 cmd=0x%02X err=%lu", (unsigned)cmd, (unsigned long)rdErr);
                 break;
             }
             readArmed = true;
@@ -906,8 +945,12 @@ static bool VgnExchange(HANDLE hDev, const BYTE* req, BYTE cmd, DWORD budgetMs, 
                 }
             }
             if (!writeOk || written != (DWORD)VGN_REPORT_LEN) {
+                BMLOG_ERROR("VGN", "VGN 写请求失败 cmd=0x%02X 已写=%lu 期望=%d err=%lu",
+                    (unsigned)cmd, (unsigned long)written, VGN_REPORT_LEN,
+                    (unsigned long)GetLastError());
                 break;
             }
+            BMLOG_TRACE("VGN", "VGN 已发送 cmd=0x%02X 第%d次", (unsigned)cmd, sentOnce ? 2 : 1);
             sentOnce = true;
             lastSend = now;
         }
@@ -935,6 +978,13 @@ static bool VgnExchange(HANDLE hDev, const BYTE* req, BYTE cmd, DWORD budgetMs, 
 
     CloseHandle(hReadEvent);
     CloseHandle(hWriteEvent);
+    if (result) {
+        BMLOG_TRACE("VGN", "VGN 交换成功 cmd=0x%02X 响应=%s",
+            (unsigned)cmd, BmLog::HexString(outResp, VGN_REPORT_LEN).c_str());
+    } else {
+        BMLOG_WARN("VGN", "VGN 交换超时/失败 cmd=0x%02X 预算=%lums（设备可能休眠或被官方驱动抢占）",
+            (unsigned)cmd, (unsigned long)budgetMs);
+    }
     return result;
 }
 
@@ -951,18 +1001,29 @@ static bool QueryVgnDeviceBattery(HANDLE hDev, const std::wstring& key,
     // -> ReadFlashData -> BatteryLevel. The dongle answers 0x03 on its own, but an idle mouse stays
     // silent on 0x04 until the driver has really talked to it, which is what made a battery-only
     // query fail and left the tray showing a stale cached percentage.
+    BMLOG_DEBUG("VGN", "VGN 电量查询开始 设备=%ls", key.c_str());
+
     VgnBuildFrame(req, VGN_CMD_ONLINE, 0, 0, 0, NULL, 0);
-    VgnExchange(hDev, req, VGN_CMD_ONLINE, 600, frame);
+    if (!VgnExchange(hDev, req, VGN_CMD_ONLINE, 600, frame)) {
+        BMLOG_WARN("VGN", "VGN ONLINE(0x03) 未应答 设备=%ls", key.c_str());
+    }
 
     BYTE driverOnline = 1;
     VgnBuildFrame(req, VGN_CMD_DRIVER_STATUS, 0, 0, 1, &driverOnline, 1);
-    VgnExchange(hDev, req, VGN_CMD_DRIVER_STATUS, 500, frame);
+    if (!VgnExchange(hDev, req, VGN_CMD_DRIVER_STATUS, 500, frame)) {
+        BMLOG_WARN("VGN", "VGN DRIVER_STATUS(0x02) 未应答 设备=%ls", key.c_str());
+    }
 
     VgnBuildFrame(req, VGN_CMD_READ_FLASH, 0, 0, 10, NULL, 0);
-    VgnExchange(hDev, req, VGN_CMD_READ_FLASH, 900, frame);
+    if (!VgnExchange(hDev, req, VGN_CMD_READ_FLASH, 900, frame)) {
+        BMLOG_WARN("VGN", "VGN READ_FLASH(0x08) 未应答 设备=%ls", key.c_str());
+    }
 
     VgnBuildFrame(req, VGN_CMD_BATTERY, 0, 0, 0, NULL, 0);
-    if (!VgnExchange(hDev, req, VGN_CMD_BATTERY, 1500, frame)) return false;
+    if (!VgnExchange(hDev, req, VGN_CMD_BATTERY, 1500, frame)) {
+        BMLOG_WARN("VGN", "VGN BATTERY(0x04) 无响应，本次电量查询失败 设备=%ls", key.c_str());
+        return false;
+    }
 
     // The frame includes the report id: raw level = frame[6], charging = frame[7] == 1 and
     // voltage = frame[8..9] big endian (the driver reads the same fields after stripping id 0x08).
@@ -974,12 +1035,21 @@ static bool QueryVgnDeviceBattery(HANDLE hDev, const std::wstring& key,
     // gauge byte is only used when no voltage is reported. Keep the same rule so our number tracks
     // the official UIs instead of sticking on the gauge byte.
     int bat = (voltage > 0) ? VgnVoltageToLevel(voltage, charging) : rawLevel;
-    if (bat < 1 || bat > 100) return false;
+    BMLOG_DEBUG("VGN",
+        "VGN 电量原始帧 设备=%ls rawLevel=%d 电压=%dmV 充电=%d 换算电量=%d 帧=%s",
+        key.c_str(), rawLevel, voltage, (int)charging, bat,
+        BmLog::HexString(frame, VGN_REPORT_LEN).c_str());
+    if (bat < 1 || bat > 100) {
+        BMLOG_WARN("VGN", "VGN 电量换算越界 设备=%ls 电量=%d，丢弃本次结果", key.c_str(), bat);
+        return false;
+    }
 
     // Apply the official smoothing so the tray/flyout value never jumps.
     outBat = VgnSmoothLevel(key, rawLevel, voltage, charging, GetTickCount());
     outOnline = true;
     outCharging = charging;
+    BMLOG_INFO("VGN", "VGN 电量查询成功 设备=%ls 电量=%d%% 充电=%d 电压=%dmV",
+        key.c_str(), outBat, (int)outCharging, voltage);
     return true;
 }
 
@@ -1011,8 +1081,13 @@ static bool VgnReadFlashBlock(HANDLE hDev, int addr, BYTE* out10) {
     BYTE req[VGN_REPORT_LEN];
     BYTE frame[VGN_REPORT_LEN];
     VgnBuildFrame(req, VGN_CMD_READ_FLASH, (BYTE)((addr >> 8) & 0xFF), (BYTE)(addr & 0xFF), 10, NULL, 0);
-    if (!VgnExchange(hDev, req, VGN_CMD_READ_FLASH, 1500, frame, false)) return false;
+    if (!VgnExchange(hDev, req, VGN_CMD_READ_FLASH, 1500, frame, false)) {
+        BMLOG_DEBUG("VGN", "VGN EEPROM 读取失败 addr=%d", addr);
+        return false;
+    }
     memcpy(out10, frame + 6, 10);
+    BMLOG_TRACE("VGN", "VGN EEPROM 读取成功 addr=%d 数据=%s",
+        addr, BmLog::HexString(out10, 10).c_str());
     return true;
 }
 
@@ -1083,11 +1158,23 @@ static bool QueryVgnDeviceInfo(HANDLE hDev, VgnInfo& out) {
     info.valid = true;
 
     out = info;
+    BMLOG_INFO("VGN",
+        "VGN 只读参数解析成功 回报率=%dHz DPI档位=%d DPI=%dx%d LOD=%.1fmm 休眠=%dmin "
+        "去抖=%dms MotionSync=%d 角度=%d 角度微调=%d(有效=%d)",
+        info.reportRateHz, info.dpiStage, info.dpiX, info.dpiY,
+        info.lodTenthsMm / 10.0, info.sleepMinutes, info.debounceMs,
+        (int)info.motionSync, (int)info.angleEnabled, info.angleTune,
+        (int)info.angleTuneValid);
     return true;
 }
 
 static void ApplyVgnInfo(State& st, const VgnInfo& info) {
-    if (!info.valid) return;
+    if (!info.valid) {
+        BMLOG_TRACE("VGN", "ApplyVgnInfo 跳过：参数无效 设备=%ls", st.id);
+        return;
+    }
+    BMLOG_DEBUG("VGN", "应用 VGN 只读参数 设备=%ls 回报率=%dHz DPI=%dx%d LOD=%.1fmm",
+        st.id, info.reportRateHz, info.dpiX, info.dpiY, info.lodTenthsMm / 10.0);
     st.hasExtraInfo = true;
     st.dpiStage = info.dpiStage;
     if (info.dpiX > 0) {
@@ -1107,6 +1194,84 @@ static void ApplyVgnInfo(State& st, const VgnInfo& info) {
     st.angleEnabled = info.angleEnabled;
     st.angleTuneValid = info.angleTuneValid;
     st.angleTune = info.angleTune;
+}
+
+// 3654:5055 is shared with other brands. Check the product and the vendor
+// collection before sending either query; the two FF02 interfaces are unrelated.
+static bool IsZg4Receiver(HANDLE device) {
+    WCHAR product[128] = {};
+    if (!HidD_GetProductString(device, product, sizeof(product)) ||
+        _wcsicmp(product, L"ZhuAudio ZG4") != 0) return false;
+
+    PHIDP_PREPARSED_DATA data = nullptr;
+    if (!HidD_GetPreparsedData(device, &data)) return false;
+    HIDP_CAPS caps = {};
+    auto hasReport = [&](HIDP_REPORT_TYPE type, BYTE id) {
+        HIDP_BUTTON_CAPS button = {};
+        USHORT count = 1;
+        return HidP_GetButtonCaps(type, &button, &count, data) == HIDP_STATUS_SUCCESS &&
+               count == 1 && button.ReportID == id;
+    };
+    bool matches = HidP_GetCaps(data, &caps) == HIDP_STATUS_SUCCESS &&
+                   caps.UsagePage == 0xFF05 && caps.Usage == 1 &&
+                   caps.InputReportByteLength == ZhuAudioZG4::StatusRequest.size() &&
+                   caps.OutputReportByteLength == ZhuAudioZG4::StatusRequest.size() &&
+                   hasReport(HidP_Input, 0xCE) && hasReport(HidP_Output, 0xCD);
+    HidD_FreePreparsedData(data);
+    return matches;
+}
+
+static bool ReadZg4Report(HANDLE device, ZhuAudioZG4::Report& report, DWORD timeout) {
+    OVERLAPPED ov = {};
+    ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ov.hEvent) return false;
+    DWORD bytes = 0;
+    BOOL ok = ReadFile(device, report.data(), report.size(), &bytes, &ov);
+    if (!ok && GetLastError() == ERROR_IO_PENDING) {
+        if (WaitForSingleObject(ov.hEvent, timeout) == WAIT_OBJECT_0) {
+            ok = GetOverlappedResult(device, &ov, &bytes, FALSE);
+        } else {
+            CancelIoEx(device, &ov);
+            GetOverlappedResult(device, &ov, &bytes, TRUE); // drain before releasing ov
+        }
+    }
+    CloseHandle(ov.hEvent);
+    return ok && bytes == report.size();
+}
+
+static void QueryZg4(HANDLE device, State& st) {
+    using namespace ZhuAudioZG4;
+    static BYTE sequence = 0; // single discovery worker, echoed in attribute replies
+    const DWORD start = GetTickCount();
+    constexpr DWORD budgetMs = 1200; // both replies together took ~400 ms on the ZG4
+    auto exchange = [&](Report request, auto parse) {
+        // The receiver accepts CD reports on the USB control pipe.
+        if (!HidD_SetOutputReport(device, request.data(), request.size())) return false;
+        for (int i = 0; i < 8; ++i) {
+            Report reply = {};
+            DWORD elapsed = GetTickCount() - start;
+            if (elapsed >= budgetMs || !ReadZg4Report(device, reply, budgetMs - elapsed)) break;
+            if (parse(reply)) return true;
+        }
+        return false;
+    };
+
+    st.hasBattery = false;
+    st.battery = 0;
+    if (!exchange(StatusRequest, [&](const Report& r) { return ParseStatus(r, st.isConnected); }) ||
+        !st.isConnected) return;
+
+    const BYTE seq = ++sequence;
+    st.hasBattery = exchange(BatteryRequest(seq), [&](const Report& r) {
+        return ParseBattery(r, seq, st.battery, st.isCharging);
+    });
+    if (st.hasBattery) {
+        SaveCachedBattery(st.id, st.battery);
+    } else {
+        st.battery = LoadCachedBattery(st.id, 0);
+        st.hasBattery = st.battery > 0;
+        BMLOG_DEBUG("ZG4", "在线但未收到有效电量，缓存可用=%d", (int)st.hasBattery);
+    }
 }
 
 // Query Xiberia / Actions (VID_36F9) wireless headset status & battery on UsagePage 0xFF90 (Report ID 0x55)
@@ -1386,6 +1551,7 @@ static bool QueryRazerDeviceStatus(HANDLE hDev, const std::wstring& key, bool& o
 
 static std::vector<State> DiscoverExternalBatteryDevices() {
     std::map<std::wstring, State> extMap;
+    BMLOG_TRACE("DEVICE", "开始枚举外部电池设备");
 
     // 1. Scan Windows PnP device nodes for any peripheral reporting PKEY_Win_BatteryPercent
     HDEVINFO hAllDevs = SetupDiGetClassDevsW(NULL, NULL, NULL, DIGCF_ALLCLASSES | DIGCF_PRESENT);
@@ -1472,6 +1638,32 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                 WCHAR lowerPath[MAX_PATH] = {0};
                 StringCchCopyW(lowerPath, MAX_PATH, pDetail->DevicePath);
                 _wcslwr_s(lowerPath, MAX_PATH);
+
+                if (wcsstr(lowerPath, L"vid_3654&pid_5055&mi_04&col03#")) {
+                    GUID container = {};
+                    DEVPROPTYPE type = 0;
+                    std::wstring key = lowerPath;
+                    if (SetupDiGetDevicePropertyW(hHidInfo, &devInfo, &PKEY_Win_ContainerId, &type,
+                                                  (PBYTE)&container, sizeof(container), nullptr, 0)) {
+                        key = L"EXT_" + GuidToString(container);
+                    }
+                    if (!extMap.count(key)) {
+                        HANDLE device = CreateFileW(pDetail->DevicePath, GENERIC_READ | GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+                        if (device != INVALID_HANDLE_VALUE) {
+                            if (IsZg4Receiver(device)) {
+                                State st = {};
+                                StringCchCopyW(st.id, ARRAYSIZE(st.id), key.c_str());
+                                StringCchCopyW(st.modelName, ARRAYSIZE(st.modelName), L"竹林鸟 烛龙 ZG4");
+                                InferBrandAndCategory(st.modelName, lowerPath, st);
+                                StringCchCopyW(st.connType, ARRAYSIZE(st.connType), L"2.4G 无线");
+                                QueryZg4(device, st);
+                                extMap[key] = st;
+                            }
+                            CloseHandle(device);
+                        }
+                    }
+                }
 
                 // Check Xiberia / Actions wireless headset interface (VID_36F9, UsagePage 0xFF90, Report ID 0x55)
                 if (wcsstr(lowerPath, L"vid_36f9")) {
@@ -1707,6 +1899,7 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                     std::wstring cacheKey = lowerPath;
                     auto itInfo = g_vgnIfaceCache.find(cacheKey);
                     if (itInfo == g_vgnIfaceCache.end()) {
+                        BMLOG_DEBUG("VGN", "探测 VGN 接口能力 路径=%ls", pDetail->DevicePath);
                         VgnIfaceInfo info;
                         HANDLE hDev = CreateFileW(pDetail->DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
                         if (hDev != INVALID_HANDLE_VALUE) {
@@ -1730,7 +1923,13 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                                 HidD_FreePreparsedData(pData);
                             }
                             CloseHandle(hDev);
+                        } else {
+                            BMLOG_LASTERROR(BmLog::Level::Warn, "VGN", "CreateFile(查询 VGN 能力)");
                         }
+                        BMLOG_INFO("VGN",
+                            "VGN 接口能力 产品名=%ls UsagePage=0x%04X 输入长度=%d 输出长度=%d 支持电量=%d",
+                            info.prod.c_str(), (unsigned)info.usagePage, info.inLen, info.outLen,
+                            (int)info.isBatteryIface);
                         itInfo = g_vgnIfaceCache.emplace(cacheKey, info).first;
                     }
                     const VgnIfaceInfo& info = itInfo->second;
@@ -1745,14 +1944,24 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                         st.hasPolling = false;
 
                         bool isMouse = (wcscmp(st.category, L"mouse") == 0);
-                        st.hasBattery = isMouse;
                         // VGN wired mice (Dragonfly F1/F2 etc.) have an internal battery that charges
                         // over the USB cable. Any wired USB connection means the mouse is charging.
                         st.isCharging = isMouse && st.isWired;
                         st.isConnected = true;
-                        st.battery = st.hasBattery ? LoadCachedBattery(st.id, 85) : 0;
+                        int cached = isMouse ? LoadCachedBattery(st.id, -1) : -1;
+                        st.hasBattery = cached >= 0;
+                        st.battery = st.hasBattery ? cached : 0;
+                        const auto reading = g_vgnSmooth.find(key);
+                        if (isMouse && reading != g_vgnSmooth.end() && reading->second.inited) {
+                            st.hasBattery = true;
+                            st.battery = reading->second.display;
+                            st.isCharging = reading->second.charging;
+                        }
 
-                        g_vgnLastState[key] = st;
+                        BMLOG_INFO("VGN",
+                            "发现 VGN 设备 键=%ls 名称=%ls 类别=%ls 品牌=%ls 有线=%d 充电=%d 电量=%d%% 路径=%ls",
+                            st.id, st.modelName, st.category, st.brandName,
+                            (int)st.isWired, (int)st.isCharging, st.battery, lowerPath);
                         extMap[key] = st;
                     }
 
@@ -1760,7 +1969,12 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                     // showing DPI / report rate / LOD even when no query is due.
                     {
                         auto itVI = g_vgnInfoCache.find(key);
-                        if (itVI != g_vgnInfoCache.end()) ApplyVgnInfo(extMap[key], itVI->second);
+                        if (itVI != g_vgnInfoCache.end()) {
+                            BMLOG_TRACE("VGN", "复用 VGN 参数缓存 键=%ls", key.c_str());
+                            ApplyVgnInfo(extMap[key], itVI->second);
+                        } else {
+                            BMLOG_TRACE("VGN", "尚无 VGN 参数缓存 键=%ls", key.c_str());
+                        }
                     }
 
                     // Battery refresh: only on the UsagePage 0xFF02 interface, and at most once
@@ -1770,17 +1984,25 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                     bool dueForQuery = (lastQueryTick == 0) ||
                                        ((GetTickCount() - lastQueryTick) >= VGN_QUERY_INTERVAL_MS);
                     if (info.isBatteryIface && dueForQuery) {
+                        BMLOG_DEBUG("VGN", "VGN 电量查询到期 键=%ls 上次查询tick=%lu", key.c_str(),
+                            (unsigned long)lastQueryTick);
                         HANDLE hRw = CreateFileW(pDetail->DevicePath, GENERIC_READ | GENERIC_WRITE,
                                                  FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                                                  OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+                        if (hRw == INVALID_HANDLE_VALUE) {
+                            BMLOG_LASTERROR(BmLog::Level::Warn, "VGN", "CreateFile(VGN 电量接口,读写)");
+                        }
                         if (hRw != INVALID_HANDLE_VALUE) {
                             State& st = extMap[key];
                             bool online = false;
                             int bat = 0;
                             bool charging = false;
                             bool queried = QueryVgnDeviceBattery(hRw, key, online, bat, charging);
+                            BMLOG_DEBUG("VGN", "VGN 电量查询返回 键=%ls 成功=%d online=%d 电量=%d 充电=%d",
+                                key.c_str(), (int)queried, (int)online, bat, (int)charging);
                             if (queried) {
-                                if (online && bat > 0) {
+                                if (online) {
+                                    st.hasBattery = true;
                                     st.battery = bat;
                                     SaveCachedBattery(st.id, bat);
                                 }
@@ -1802,17 +2024,19 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                                     } else {
                                         // The mouse was asleep: retry on the next scan instead of
                                         // waiting the full interval.
+                                        BMLOG_WARN("VGN", "VGN 只读参数读取失败，30 秒后重试 键=%ls", key.c_str());
                                         infoTick = GetTickCount() - VGN_INFO_INTERVAL_MS + 30000;
                                     }
                                 }
                             }
-                            g_vgnLastState[key] = st;
                             CloseHandle(hRw);
                             // Full interval after a successful read. After a failure the device was
                             // probably asleep or another process consumed the response, so leave
                             // the throttle due and retry on the next scan instead of locking the
                             // device out for 5 minutes.
                             lastQueryTick = queried ? GetTickCount() : 0;
+                            BMLOG_TRACE("VGN", "VGN 查询节流更新 键=%ls 下次tick=%lu", key.c_str(),
+                                (unsigned long)lastQueryTick);
                         }
                     }
                 }
@@ -1837,20 +2061,22 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
             if (it != seenIdx.end()) {
                 State& existing = out[it->second];
                 State prev = existing;
-                // Wired side wins: prefer the USB-cable node over the 2.4G receiver node
-                if (s.isWired && !existing.isWired) {
-                    bool keepBattery = existing.hasBattery;
-                    int keepBat = existing.battery;
-                    bool keepCharging = existing.isCharging;
-                    existing = s;                       // take wired connType / isWired
-                    existing.hasBattery = keepBattery || s.hasBattery;
-                    if (keepBat > 0 && keepBat != 85) existing.battery = keepBat;
-                    existing.isCharging = keepCharging || s.isCharging;
-                } else {
-                    if (s.hasBattery && !existing.hasBattery) existing.hasBattery = true;
-                    if (s.battery > 0 && s.battery != 85) existing.battery = s.battery;
-                    if (s.isCharging) existing.isCharging = true;
-                }
+                auto batteryRank = [](const State& device) {
+                    if (!device.hasBattery) return 0;
+                    auto tick = g_vgnLastQueryTick.find(device.id);
+                    return tick != g_vgnLastQueryTick.end() && tick->second != 0 ? 2 : 1;
+                };
+                const int incomingRank = batteryRank(s);
+                const int previousRank = batteryRank(prev);
+                const bool preferWired = s.isWired && !prev.isWired;
+                const State& source = (incomingRank > previousRank ||
+                    (incomingRank == previousRank && preferWired)) ? s : prev;
+                if (preferWired) existing = s;
+                existing.hasBattery = source.hasBattery;
+                existing.battery = source.battery;
+                existing.isCharging = source.isCharging;
+                BMLOG_DEBUG("VGN", "合并设备=%ls 电量来源=%ls 电量=%d%% 充电=%d",
+                    existing.id, source.id, existing.battery, (int)existing.isCharging);
                 if (!existing.hasExtraInfo && prev.hasExtraInfo) {
                     existing.hasExtraInfo = true;
                     existing.dpiStage = prev.dpiStage;
@@ -1928,6 +2154,7 @@ static void ApplyNamesAndOrderLocked() {
 
 static State SelectPrimaryLocked() {
     if (g_devices.empty()) {
+        BMLOG_DEBUG("DEVICE", "选择主设备：设备列表为空，返回占位状态");
         State emptySt = {};
         StringCchCopyW(emptySt.modelName, ARRAYSIZE(emptySt.modelName), L"未检测到外设");
         StringCchCopyW(emptySt.defaultModelName, ARRAYSIZE(emptySt.defaultModelName), L"未检测到外设");
@@ -1941,10 +2168,13 @@ static State SelectPrimaryLocked() {
     // The device moved to the top of the list displays its battery in the status bar
     for (const auto& d : g_devices) {
         if (d.hasBattery) {
+            BMLOG_DEBUG("DEVICE", "选择主设备：%ls (id=%ls 电量=%d%% 充电=%d 连接=%d 类型=%ls)",
+                d.modelName, d.id, d.battery, (int)d.isCharging, (int)d.isConnected, d.connType);
             return d;
         }
     }
 
+    BMLOG_DEBUG("DEVICE", "选择主设备：无带电池设备，回退列表首项 %ls", g_devices[0].modelName);
     return g_devices[0];
 }
 
@@ -1974,7 +2204,21 @@ static void RebuildDeviceList(const std::vector<ActiveRapooSession*>& rapooSessi
     primaryCopy = SelectPrimaryLocked();
     LeaveCriticalSection(&g_csState);
 
+    BMLOG_INFO("DEVICE",
+        "重建设备列表 总数=%d (Rapoo通道=%d 外部设备=%d) changeMask=0x%08X 主设备=%ls 电量=%d%%",
+        (int)g_devices.size(), (int)rapooSessions.size(), (int)externalDevs.size(),
+        (unsigned)changeMask, primaryCopy.modelName, primaryCopy.battery);
+    for (size_t i = 0; i < g_devices.size(); ++i) {
+        const State& d = g_devices[i];
+        BMLOG_DEBUG("DEVICE",
+            "  设备[%d] id=%ls 名称=%ls 品牌=%ls 类别=%ls 连接=%d 有线=%d 充电=%d 电量=%d%% 回报率=%d 置顶=%d",
+            (int)i, d.id, d.modelName, d.brandName, d.category,
+            (int)d.isConnected, (int)d.isWired, (int)d.isCharging, d.battery, d.pollingHz,
+            (int)d.isPinned);
+    }
+
     if (g_callback && changeMask != 0) {
+        BMLOG_TRACE("DEVICE", "回调宿主 changeMask=0x%08X", (unsigned)changeMask);
         g_callback(primaryCopy, changeMask);
     }
 }
@@ -2039,18 +2283,22 @@ static DWORD WINAPI HidWorkerThread(LPVOID) {
     std::vector<State> extDevices;
     DWORD lastExtScanTick = 0;
 
+    BMLOG_INFO("DEVICE", "HID 工作线程启动 tid=%lu", (unsigned long)GetCurrentThreadId());
+
     while (WaitForSingleObject(g_hStopEvent, 0) == WAIT_TIMEOUT) {
         // While a full-screen game is running, do not touch any device at all: HID enumeration,
         // Feature Report IO and Rapoo pings all contend with the OS input path and show up as
         // micro-stutter. Only the stop event and device-change events are honoured here, so the
         // app still shuts down promptly and rescans right after the game exits.
         if (IsGameFullscreen()) {
+            BMLOG_DEBUG("DEVICE", "检测到全屏游戏，暂停 HID 枚举以免影响输入延迟");
             HANDLE gamingWait[2] = { g_hStopEvent, g_hDevChangeEvent };
             DWORD wr = WaitForMultipleObjects(2, gamingWait, FALSE, 5000);
             if (wr == WAIT_OBJECT_0) break;
             if (wr == WAIT_OBJECT_0 + 1) {
                 ResetEvent(g_hDevChangeEvent);
                 lastExtScanTick = 0;
+                BMLOG_DEBUG("DEVICE", "游戏期间收到设备变更通知，重置外部设备扫描节流");
             }
             continue;
         }
@@ -2058,6 +2306,8 @@ static DWORD WINAPI HidWorkerThread(LPVOID) {
         // 1. Discover all Rapoo endpoint groups and reconcile active sessions
         auto groups = DiscoverAllRapooGroups();
         bool listChanged = false;
+        BMLOG_TRACE("DEVICE", "本轮扫描到 Rapoo 端点组 %d 个，当前活动会话 %d 个",
+            (int)groups.size(), (int)sessions.size());
 
         // Remove sessions whose hardware was unplugged
         for (auto it = sessions.begin(); it != sessions.end(); ) {
@@ -2069,6 +2319,7 @@ static DWORD WINAPI HidWorkerThread(LPVOID) {
                 }
             }
             if (!stillPresent) {
+                BMLOG_INFO("DEVICE", "Rapoo 设备已拔出，关闭会话 %ls", (*it)->state.id);
                 CloseRapooSession(*it);
                 it = sessions.erase(it);
                 listChanged = true;
@@ -2088,6 +2339,8 @@ static DWORD WINAPI HidWorkerThread(LPVOID) {
             }
             if (exists) continue;
 
+            BMLOG_INFO("DEVICE", "发现新 Rapoo 设备，建立会话 id=%ls 型号=%ls 有线=%d",
+                g.id.c_str(), g.modelName.c_str(), (int)g.isWired);
             ActiveRapooSession* sess = new ActiveRapooSession();
             sess->info = g;
 
@@ -2098,6 +2351,7 @@ static DWORD WINAPI HidWorkerThread(LPVOID) {
             if (g.hasTelemetry()) {
                 HANDLE hStatus = CreateFileW(g.pathStatus.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
                 if (hStatus == INVALID_HANDLE_VALUE) {
+                    BMLOG_LASTERROR(BmLog::Level::Warn, "DEVICE", "CreateFile(Rapoo 状态接口)");
                     delete sess;
                     continue;
                 }
@@ -2301,6 +2555,8 @@ static DWORD WINAPI HidWorkerThread(LPVOID) {
                 if (s->info.hasTelemetry() && s->gotFirstPacket && !s->state.isWired) {
                     int hz = 0;
                     bool alive = PingRapooSession(*s, hz);
+                    BMLOG_DEBUG("DEVICE", "Rapoo 心跳结果 设备=%ls 在线=%d 回报率=%dHz",
+                        s->state.id, (int)alive, hz);
                     if (!alive && s->state.isConnected) {
                         s->state.isConnected = false;
                         s->state.isCharging = false;
@@ -2355,6 +2611,11 @@ static DWORD WINAPI HidWorkerThread(LPVOID) {
                         totalMask |= CHANGE_POLLING;
                     }
                     bool effCharging = devStatus.isCharging || effWired;
+                    BMLOG_DEBUG("DEVICE",
+                        "Rapoo 状态包 设备=%ls 电量=%d%% 充电=%d 有线=%d DPI档=%d DPI=%d 回报率=%dHz 字节=%lu",
+                        s->state.id, devStatus.battery, (int)effCharging, (int)effWired,
+                        devStatus.dpiLevel, devStatus.dpiX, devStatus.pollingHz,
+                        (unsigned long)bytesRead);
                     if (devStatus.battery != s->state.battery || effCharging != s->state.isCharging) {
                         s->state.battery = devStatus.battery;
                         s->state.isCharging = effCharging;
@@ -2388,6 +2649,7 @@ static DWORD WINAPI HidWorkerThread(LPVOID) {
         CloseRapooSession(s);
     }
     sessions.clear();
+    BMLOG_INFO("DEVICE", "HID 工作线程退出 tid=%lu", (unsigned long)GetCurrentThreadId());
     return 0;
 }
 
@@ -2410,25 +2672,39 @@ bool Start(HWND hNotifyWnd, StateCallback callback) {
     g_hDevChangeEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
     g_hForceRefreshEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
 
+    BMLOG_INFO("DEVICE", "Device::Start 通知窗口=%p 置顶设备=%ls 顺序条目=%d",
+        (void*)hNotifyWnd, g_pinnedDeviceId.c_str(), (int)g_deviceOrder.size());
     g_hWorkerThread = CreateThread(NULL, 0, HidWorkerThread, NULL, 0, NULL);
+    if (!g_hWorkerThread) {
+        BMLOG_LASTERROR(BmLog::Level::Error, "DEVICE", "CreateThread(HidWorkerThread)");
+    }
     return (g_hWorkerThread != NULL);
 }
 
 void Stop() {
+    BMLOG_INFO("DEVICE", "Device::Stop 请求停止 HID 线程");
     if (g_hStopEvent) SetEvent(g_hStopEvent);
     if (g_hWorkerThread) {
-        WaitForSingleObject(g_hWorkerThread, 2000);
+        DWORD wr = WaitForSingleObject(g_hWorkerThread, 2000);
+        if (wr != WAIT_OBJECT_0) {
+            BMLOG_WARN("DEVICE", "等待 HID 线程退出超时（%lu），将强制关闭句柄",
+                (unsigned long)wr);
+        }
         CloseHandle(g_hWorkerThread);
         g_hWorkerThread = NULL;
     }
     if (g_hStopEvent) { CloseHandle(g_hStopEvent); g_hStopEvent = NULL; }
     if (g_hDevChangeEvent) { CloseHandle(g_hDevChangeEvent); g_hDevChangeEvent = NULL; }
     if (g_hForceRefreshEvent) { CloseHandle(g_hForceRefreshEvent); g_hForceRefreshEvent = NULL; }
+    BMLOG_INFO("DEVICE", "Device::Stop 完成");
 }
 
 void NotifyDeviceChange() {
+    BMLOG_DEBUG("DEVICE", "收到系统设备变更通知");
     if (g_hDevChangeEvent) {
         SetEvent(g_hDevChangeEvent);
+    } else {
+        BMLOG_WARN("DEVICE", "设备变更事件句柄为空，本次通知被丢弃");
     }
 }
 
@@ -2441,8 +2717,11 @@ bool RefreshPollingRate() {
 }
 
 void ForceRefresh() {
+    BMLOG_DEBUG("DEVICE", "强制刷新请求");
     if (g_hForceRefreshEvent) {
         SetEvent(g_hForceRefreshEvent);
+    } else {
+        BMLOG_WARN("DEVICE", "强制刷新事件句柄为空");
     }
 }
 
@@ -2451,6 +2730,8 @@ State GetCurrentState() {
     EnterCriticalSection(&g_csState);
     State st = SelectPrimaryLocked();
     LeaveCriticalSection(&g_csState);
+    BMLOG_TRACE("DEVICE", "GetCurrentState -> %ls id=%ls 电量=%d%% 充电=%d 连接=%d",
+        st.modelName, st.id, st.battery, (int)st.isCharging, (int)st.isConnected);
     return st;
 }
 
@@ -2459,6 +2740,7 @@ std::vector<State> GetAllDevices() {
     EnterCriticalSection(&g_csState);
     std::vector<State> copy = g_devices;
     LeaveCriticalSection(&g_csState);
+    BMLOG_TRACE("DEVICE", "GetAllDevices -> %d 台", (int)copy.size());
     return copy;
 }
 

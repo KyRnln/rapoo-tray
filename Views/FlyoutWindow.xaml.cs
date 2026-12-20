@@ -754,6 +754,13 @@ namespace BatteryMonitor.Views
         {
             DeviceListPanel.Children.Clear();
             var devices = NativeCore.GetAllDevices();
+            AppLog.Debug("FLYOUT", "刷新设备列表 数量=" + devices.Count);
+            foreach (var d in devices)
+            {
+                AppLog.Trace("FLYOUT", "设备 name=" + d.ModelName + " 电量=" + d.Battery
+                    + " 已连接=" + d.IsConnected + " 充电=" + d.IsCharging
+                    + " 品牌=" + d.BrandName + " 类别=" + d.Category + " id=" + d.Id);
+            }
 
             bool isDark = (Application.Current.RequestedTheme == ApplicationTheme.Dark);
             var fontText = new FontFamily("Segoe UI Variable Text, Segoe UI");
@@ -769,7 +776,7 @@ namespace BatteryMonitor.Views
                     Padding = new Thickness(18),
                     Child = new TextBlock
                     {
-                        Text = "未检测到雷柏外设\n请确认 2.4G 接收器已插入或设备已开机",
+                        Text = "未检测到外设\n请确认接收器已插入或设备已开机",
                         TextAlignment = TextAlignment.Center,
                         Foreground = GetBrush("TextFillColorSecondaryBrush", Windows.UI.Color.FromArgb(180, 128, 128, 128)),
                         FontSize = 12,
@@ -877,20 +884,9 @@ namespace BatteryMonitor.Views
             var batPanel = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Spacing = 6,
+                Spacing = 4,
                 VerticalAlignment = VerticalAlignment.Center
             };
-
-            if (isCharging)
-            {
-                batPanel.Children.Add(new FontIcon
-                {
-                    Glyph = "\uEA80", // Lightning bolt
-                    FontSize = 13,
-                    Margin = new Thickness(0, 0, 2, 0),
-                    Foreground = new SolidColorBrush(chargingGreenColor)
-                });
-            }
 
             var batText = new TextBlock
             {
@@ -905,6 +901,21 @@ namespace BatteryMonitor.Views
                 batText.Foreground = new SolidColorBrush(chargingGreenColor);
             }
             batPanel.Children.Add(batText);
+            if (isCharging)
+            {
+                batPanel.Children.Add(new Microsoft.UI.Xaml.Shapes.Polygon
+                {
+                    Width = 9,
+                    Height = 13,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Fill = batText.Foreground,
+                    Points = new PointCollection
+                    {
+                        new(6, 0), new(0, 7.5), new(4, 7.5),
+                        new(3, 13), new(9, 5.5), new(5, 5.5)
+                    }
+                });
+            }
 
             Grid.SetColumn(batPanel, 2);
             headerGrid.Children.Add(batPanel);

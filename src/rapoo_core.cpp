@@ -2,7 +2,9 @@
 #include "rapoo_core.h"
 #include "device_manager.h"
 #include "taskbar_bar.h"
+#include "bm_log.h"
 #include <windows.h>
+#include <cstdio>
 #include <shellapi.h>
 #include <dbt.h>
 #include <strsafe.h>
@@ -30,6 +32,24 @@ static HDEVNOTIFY g_hDevNotify = NULL;
 static CoreStateChangeCallback g_pfnStateChange = NULL;
 static CoreBarClickCallback g_pfnBarClick = NULL;
 static CoreTrayRightClickCallback g_pfnTrayRightClick = NULL;
+
+// 把一份完整设备状态写进日志（全量记录：型号/连接/电量/DPI/回报率等全部字段）
+static void LogStateSnapshot(const char* where, const Device::State& st) {
+    if (!BmLog::Enabled()) return;
+    BmLog::Log(BmLog::Level::Info, "STATE",
+        "%s | id=%ls model=%ls brand=%ls category=%ls conn=%ls connected=%d wired=%d charging=%d "
+        "hasBattery=%d battery=%d hasDpi=%d dpiLevel=%d dpiX=%d dpiY=%d hasPolling=%d pollingHz=%d "
+        "pinned=%d hasExtra=%d dpiStage=%d lodTenths=%d sleepMin=%d debounceMs=%d motionSync=%d "
+        "angleEnabled=%d angleTuneValid=%d angleTune=%d",
+        where ? where : "-",
+        st.id, st.modelName, st.brandName, st.category, st.connType,
+        (int)st.isConnected, (int)st.isWired, (int)st.isCharging,
+        (int)st.hasBattery, (int)st.battery,
+        (int)st.hasDpi, (int)st.dpiLevel, (int)st.dpiX, (int)st.dpiY,
+        (int)st.hasPolling, (int)st.pollingHz, (int)st.isPinned, (int)st.hasExtraInfo,
+        (int)st.dpiStage, (int)st.lodTenthsMm, (int)st.sleepMinutes, (int)st.debounceMs,
+        (int)st.motionSync, (int)st.angleEnabled, (int)st.angleTuneValid, (int)st.angleTune);
+}
 
 static void CopyStateToExport(const Device::State& in, DeviceStateExport* out) {
     if (!out) return;
@@ -80,8 +100,18 @@ static void UpdateTrayTooltipInternal(const Device::State& state) {
 }
 
 static void OnDeviceStateChanged(const Device::State& state, DWORD changeMask) {
+    if (BmLog::Enabled()) {
+        char what[64];
+        ::snprintf(what, sizeof(what), "OnDeviceStateChanged mask=0x%08X", (unsigned)changeMask);
+        LogStateSnapshot(what, state);
+        if (!g_hCoreWnd) {
+            BmLog::Log(BmLog::Level::Warn, "CORE", "状态回调触发时 g_hCoreWnd 为空，无法投递 UI 更新");
+        }
+    }
     if (g_hCoreWnd) {
-        PostMessageW(g_hCoreWnd, WM_APP_STATE_UPDATE, 0, 0);
+        if (!PostMessageW(g_hCoreWnd, WM_APP_STATE_UPDATE, 0, 0)) {
+            BMLOG_LASTERROR(BmLog::Level::Warn, "CORE", "PostMessageW(WM_APP_STATE_UPDATE)");
+        }
     }
 }
 
@@ -99,10 +129,14 @@ static void OnInternalBarRightClick(int x, int y) {
 
 static LRESULT CALLBACK CoreWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == g_uTaskbarRestartMsg) {
-        Shell_NotifyIconW(NIM_ADD, &g_nid);
+        BMLOG_SECTION("CORE", "收到 TaskbarCreated：任务栏重建，重注册托盘图标并重建任务栏条");
+        if (!Shell_NotifyIconW(NIM_ADD, &g_nid)) {
+            BMLOG_LASTERROR(BmLog::Level::Warn, "CORE", "Shell_NotifyIconW(NIM_ADD) 重注册");
+        }
         Device::State st = Device::GetCurrentState();
         UpdateTrayTooltipInternal(st);
         TaskbarBar::Recreate();
+        BMLOG_INFO("CORE", "TaskbarCreated 处理完成，已排程恢复定时器 (500/1500/3000ms)");
         SetTimer(hWnd, TIMER_POST_RESTART_1, 500, NULL);
         SetTimer(hWnd, TIMER_POST_RESTART_2, 1500, NULL);
         SetTimer(hWnd, TIMER_POST_RESTART_3, 3000, NULL);
@@ -112,6 +146,7 @@ static LRESULT CALLBACK CoreWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
     switch (msg) {
         case WM_TIMER: {
             if (wParam == TIMER_CORE_HEARTBEAT) {
+                BMLOG_TRACE("CORE", "心跳定时器：检查任务栏条是否仍然可见");
                 TaskbarBar::CheckAndEnsureVisible();
                 return 0;
             }
@@ -124,11 +159,14 @@ static LRESULT CALLBACK CoreWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         }
 
         case WM_APP_TRAYMSG: {
+            BMLOG_INFO("CORE", "托盘消息 lParam=0x%04X", (unsigned)lParam);
             if (lParam == WM_LBUTTONUP) {
                 // 点击图标不再弹出电量面板 (Clicking tray icon doesn't pop up panel)
             } else if (lParam == WM_RBUTTONUP) {
                 POINT pt;
                 GetCursorPos(&pt);
+                BMLOG_INFO("CORE", "托盘右键请求 x=%d y=%d 回调已注册=%d",
+                    (int)pt.x, (int)pt.y, g_pfnTrayRightClick ? 1 : 0);
                 if (g_pfnTrayRightClick) {
                     g_pfnTrayRightClick(pt.x, pt.y);
                 }
@@ -138,10 +176,14 @@ static LRESULT CALLBACK CoreWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 
         case WM_APP_STATE_UPDATE: {
             Device::State st = Device::GetCurrentState();
+            LogStateSnapshot("WM_APP_STATE_UPDATE->刷新UI", st);
             UpdateTrayTooltipInternal(st);
             TaskbarBar::UpdateState(st);
             if (g_pfnStateChange) {
+                BMLOG_DEBUG("CORE", "投递托管层状态回调 g_pfnStateChange");
                 g_pfnStateChange();
+            } else {
+                BMLOG_DEBUG("CORE", "托管层状态回调未注册，跳过 UI 通知");
             }
             return 0;
         }
@@ -149,18 +191,24 @@ static LRESULT CALLBACK CoreWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
         case WM_DWMCOLORIZATIONCOLORCHANGED:
         case WM_SETTINGCHANGE:
         case WM_THEMECHANGED: {
+            BMLOG_INFO("CORE", "外观变更消息 msg=0x%04X，重绘任务栏条", (unsigned)msg);
             TaskbarBar::Invalidate();
             return 0;
         }
 
         case WM_DEVICECHANGE: {
             if (wParam == DBT_DEVICEARRIVAL || wParam == DBT_DEVICEREMOVECOMPLETE || wParam == DBT_DEVNODES_CHANGED) {
+                BMLOG_INFO("CORE", "WM_DEVICECHANGE wParam=0x%04X（到达/移除/节点变化），触发重新扫描",
+                    (unsigned)wParam);
                 Device::NotifyDeviceChange();
+            } else {
+                BMLOG_TRACE("CORE", "WM_DEVICECHANGE 其他事件 wParam=0x%04X 忽略", (unsigned)wParam);
             }
             return 0;
         }
 
         case WM_DESTROY: {
+            BMLOG_WARN("CORE", "核心消息窗口收到 WM_DESTROY，删除托盘图标");
             Shell_NotifyIconW(NIM_DELETE, &g_nid);
             return 0;
         }
@@ -171,16 +219,29 @@ static LRESULT CALLBACK CoreWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM l
 }
 
 RAPOO_API bool RapooCore_Init() {
-    if (g_hCoreWnd) return true;
+    BmLog::Init(L"rapoo-core");   // 全量日志：任何情况下先把日志系统拉起来
+    BMLOG_SECTION("CORE", "RapooCore_Init 开始");
+    if (g_hCoreWnd) {
+        BMLOG_WARN("CORE", "RapooCore_Init 重复调用，直接返回 true");
+        return true;
+    }
 
     HINSTANCE hInst = GetModuleHandleW(NULL);
+    BMLOG_INFO("CORE", "模块实例 hInst=%p", (void*)hInst);
 
     WNDCLASSEXW wc = {0};
     wc.cbSize = sizeof(WNDCLASSEXW);
     wc.lpfnWndProc = CoreWndProc;
     wc.hInstance = hInst;
     wc.lpszClassName = L"RapooCoreMsgWnd";
-    RegisterClassExW(&wc);
+    if (!RegisterClassExW(&wc)) {
+        DWORD clsErr = GetLastError();
+        if (clsErr != ERROR_CLASS_ALREADY_EXISTS) {
+            BMLOG_ERROR("CORE", "RegisterClassExW 失败 err=%lu", (unsigned long)clsErr);
+        } else {
+            BMLOG_DEBUG("CORE", "窗口类已存在，复用");
+        }
+    }
 
     g_hCoreWnd = CreateWindowExW(
         0, wc.lpszClassName, L"RapooCore",
@@ -188,9 +249,14 @@ RAPOO_API bool RapooCore_Init() {
         NULL, NULL, hInst, NULL
     );
 
-    if (!g_hCoreWnd) return false;
+    if (!g_hCoreWnd) {
+        BMLOG_LASTERROR(BmLog::Level::Error, "CORE", "CreateWindowExW(RapooCoreMsgWnd)");
+        return false;
+    }
+    BMLOG_INFO("CORE", "核心隐藏消息窗口创建成功 hWnd=%p", (void*)g_hCoreWnd);
 
     g_uTaskbarRestartMsg = RegisterWindowMessageW(L"TaskbarCreated");
+    BMLOG_INFO("CORE", "TaskbarCreated 注册消息号=%u", (unsigned)g_uTaskbarRestartMsg);
 
     // Register PnP Device notifications
     DEV_BROADCAST_DEVICEINTERFACE_W dbFilter = {0};
@@ -198,6 +264,11 @@ RAPOO_API bool RapooCore_Init() {
     dbFilter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
     HidD_GetHidGuid(&dbFilter.dbcc_classguid);
     g_hDevNotify = RegisterDeviceNotificationW(g_hCoreWnd, &dbFilter, DEVICE_NOTIFY_WINDOW_HANDLE | 0x00000004);
+    if (!g_hDevNotify) {
+        BMLOG_LASTERROR(BmLog::Level::Warn, "CORE", "RegisterDeviceNotificationW(HID 接口)");
+    } else {
+        BMLOG_INFO("CORE", "HID 设备变更通知注册成功");
+    }
 
     // Initialize System Tray Icon
     int smIcon = GetSystemMetrics(SM_CXSMICON);
@@ -217,24 +288,37 @@ RAPOO_API bool RapooCore_Init() {
     g_nid.uCallbackMessage = WM_APP_TRAYMSG;
     g_nid.hIcon = g_hAppIcon;
     StringCchCopyW(g_nid.szTip, ARRAYSIZE(g_nid.szTip), L"Rapoo 外设电量监控");
-    Shell_NotifyIconW(NIM_ADD, &g_nid);
+    if (!Shell_NotifyIconW(NIM_ADD, &g_nid)) {
+        BMLOG_LASTERROR(BmLog::Level::Warn, "CORE", "Shell_NotifyIconW(NIM_ADD)");
+    } else {
+        BMLOG_INFO("CORE", "托盘图标已添加 hIcon=%p 尺寸=%dpx", (void*)g_hAppIcon, smIcon);
+    }
 
     // Set Taskbar Bar Click Callbacks
     TaskbarBar::SetClickCallbacks(OnInternalBarClick, OnInternalBarRightClick);
 
     // Start HID background device manager
-    Device::Start(g_hCoreWnd, OnDeviceStateChanged);
+    BMLOG_INFO("CORE", "启动 HID 设备管理线程");
+    if (!Device::Start(g_hCoreWnd, OnDeviceStateChanged)) {
+        BMLOG_ERROR("CORE", "Device::Start 失败：HID 工作线程未能创建");
+    }
 
     // Initialize Taskbar resident bar
+    BMLOG_INFO("CORE", "初始化任务栏常驻条");
     TaskbarBar::Init(hInst, g_hCoreWnd);
 
     // Start background core heartbeat watchdog (1s interval)
     SetTimer(g_hCoreWnd, TIMER_CORE_HEARTBEAT, 1000, NULL);
 
+    BMLOG_INFO("CORE", "RapooCore_Init 完成");
     return true;
 }
 
 RAPOO_API void RapooCore_Cleanup() {
+    BMLOG_SECTION("CORE", "RapooCore_Cleanup 开始（进程即将退出）");
+    if (!g_hCoreWnd) {
+        BMLOG_WARN("CORE", "Cleanup 时 g_hCoreWnd 已为空，可能重复调用");
+    }
     if (g_hCoreWnd) {
         KillTimer(g_hCoreWnd, TIMER_CORE_HEARTBEAT);
     }
@@ -242,9 +326,12 @@ RAPOO_API void RapooCore_Cleanup() {
         UnregisterDeviceNotification(g_hDevNotify);
         g_hDevNotify = NULL;
     }
+    BMLOG_INFO("CORE", "停止 HID 设备管理线程");
     Device::Stop();
+    BMLOG_INFO("CORE", "清理任务栏常驻条");
     TaskbarBar::Cleanup();
     if (g_hCoreWnd) {
+        BMLOG_INFO("CORE", "销毁核心消息窗口 hWnd=%p", (void*)g_hCoreWnd);
         DestroyWindow(g_hCoreWnd);
         g_hCoreWnd = NULL;
     }
@@ -252,6 +339,8 @@ RAPOO_API void RapooCore_Cleanup() {
         DestroyIcon(g_hAppIcon);
         g_hAppIcon = NULL;
     }
+    BMLOG_INFO("CORE", "RapooCore_Cleanup 完成");
+    BmLog::Shutdown(L"RapooCore_Cleanup");
 }
 
 RAPOO_API void RapooCore_SetCallbacks(
@@ -262,26 +351,38 @@ RAPOO_API void RapooCore_SetCallbacks(
     g_pfnStateChange = onStateChange;
     g_pfnBarClick = onBarClick;
     g_pfnTrayRightClick = onTrayRightClick;
+    BMLOG_INFO("CORE", "托管层回调注册: stateChange=%p barClick=%p trayRightClick=%p",
+        (void*)onStateChange, (void*)onBarClick, (void*)onTrayRightClick);
 }
 
 RAPOO_API int RapooCore_GetDeviceCount() {
-    return (int)Device::GetAllDevices().size();
+    int count = (int)Device::GetAllDevices().size();
+    BMLOG_TRACE("CORE", "RapooCore_GetDeviceCount -> %d", count);
+    return count;
 }
 
 RAPOO_API bool RapooCore_GetDevice(int index, DeviceStateExport* outState) {
     std::vector<Device::State> devs = Device::GetAllDevices();
-    if (index < 0 || index >= (int)devs.size()) return false;
+    if (index < 0 || index >= (int)devs.size()) {
+        BMLOG_WARN("CORE", "RapooCore_GetDevice 越界 index=%d 设备总数=%d", index, (int)devs.size());
+        return false;
+    }
+    char what[64];
+    ::snprintf(what, sizeof(what), "RapooCore_GetDevice[%d]", index);
+    LogStateSnapshot(what, devs[index]);
     CopyStateToExport(devs[index], outState);
     return true;
 }
 
 RAPOO_API bool RapooCore_GetPrimaryDevice(DeviceStateExport* outState) {
     Device::State st = Device::GetCurrentState();
+    LogStateSnapshot("RapooCore_GetPrimaryDevice", st);
     CopyStateToExport(st, outState);
     return true;
 }
 
 RAPOO_API void RapooCore_Refresh() {
+    BMLOG_INFO("CORE", "托管层请求强制刷新设备状态");
     Device::ForceRefresh();
     Device::RefreshPollingRate();
 }
@@ -318,12 +419,21 @@ RAPOO_API int RapooCore_GetBarPosition() {
     return TaskbarBar::GetPosition();
 }
 
-RAPOO_API void RapooCore_SetBarWidth(int width) {
-    TaskbarBar::SetWidth(width);
+
+RAPOO_API void RapooCore_SetBarDeviceCount(int count) {
+    TaskbarBar::SetDeviceCount(count);
 }
 
-RAPOO_API int RapooCore_GetBarWidth() {
-    return TaskbarBar::GetWidth();
+RAPOO_API int RapooCore_GetBarDeviceCount() {
+    return TaskbarBar::GetDeviceCount();
+}
+
+RAPOO_API void RapooCore_SetBarOffsetY(int offset) {
+    TaskbarBar::SetBarOffsetY(offset);
+}
+
+RAPOO_API int RapooCore_GetBarOffsetY() {
+    return TaskbarBar::GetBarOffsetY();
 }
 
 RAPOO_API void RapooCore_SetBarSpacing(int spacing) {
@@ -340,6 +450,14 @@ RAPOO_API void RapooCore_SetBarShowIcon(bool show) {
 
 RAPOO_API bool RapooCore_IsBarShowIcon() {
     return TaskbarBar::IsShowIcon();
+}
+
+RAPOO_API void RapooCore_SetBarShowPercent(bool show) {
+    TaskbarBar::SetShowPercent(show);
+}
+
+RAPOO_API bool RapooCore_IsBarShowPercent() {
+    return TaskbarBar::IsShowPercent();
 }
 
 RAPOO_API void RapooCore_SetBarIconSize(int size) {
@@ -359,6 +477,7 @@ RAPOO_API int RapooCore_GetBarIconOffsetY() {
 }
 
 RAPOO_API void RapooCore_SetBarFontSize(int size) {
+    BMLOG_INFO("CORE", "设置任务栏条字号 size=%d", size);
     TaskbarBar::SetFontSize(size);
 }
 
@@ -383,6 +502,7 @@ RAPOO_API int RapooCore_GetBarColorMode() {
 }
 
 RAPOO_API void RapooCore_UpdateTrayTooltip(const wchar_t* tip) {
+    BMLOG_INFO_W("CORE", L"托管层直接刷新托盘提示: %ls", tip ? tip : L"(null)");
     if (!g_hCoreWnd || !tip) return;
     StringCchCopyW(g_nid.szTip, ARRAYSIZE(g_nid.szTip), tip);
     Shell_NotifyIconW(NIM_MODIFY, &g_nid);

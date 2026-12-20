@@ -24,59 +24,103 @@ namespace BatteryMonitor
 
         public App()
         {
-            this.InitializeComponent();
+            // 全量日志必须在任何业务逻辑之前初始化，保证启动崩溃也能留下记录
+            AppLog.Init("App 构造函数");
+            AppLog.InstallGlobalHandlers();
+            AppLog.Info("APP", "BatteryMonitor 托管层启动");
+
+            this.UnhandledException += (s, e) =>
+            {
+                AppLog.Fatal("XAML", "XAML 线程未处理异常: " + e.Message, e.Exception);
+                // 不设置 Handled，保留原始崩溃行为，便于 WER 记录
+            };
+
+            try
+            {
+                this.InitializeComponent();
+                AppLog.Debug("APP", "InitializeComponent 完成");
+            }
+            catch (Exception ex)
+            {
+                AppLog.Fatal("APP", "InitializeComponent 失败", ex);
+                throw;
+            }
         }
 
         protected override void OnLaunched(LaunchActivatedEventArgs args)
         {
-            // Ensure working directory is application base directory (prevents System32 on auto-start)
-            Directory.SetCurrentDirectory(AppContext.BaseDirectory);
-
-            const string mutexName = @"Local\BatteryMonitorSingleInstance";
-            s_singleInstanceMutex = new Mutex(true, mutexName, out bool createdNew);
-            if (!createdNew)
+            AppLog.Info("APP", "OnLaunched 进入");
+            try
             {
-                Environment.Exit(0);
-                return;
+                // Ensure working directory is application base directory (prevents System32 on auto-start)
+                Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+                AppLog.Info("APP", "当前工作目录设置为: " + Directory.GetCurrentDirectory());
+
+                const string mutexName = @"Local\BatteryMonitorSingleInstance";
+                s_singleInstanceMutex = new Mutex(true, mutexName, out bool createdNew);
+                AppLog.Info("APP", "单实例互斥量创建完成 createdNew=" + createdNew +
+                    " 进程=" + Environment.ProcessId + " 映像=" + (Environment.ProcessPath ?? "unknown"));
+                if (!createdNew)
+                {
+                    AppLog.Warn("APP", "已有实例在运行，本次启动主动退出（Environment.Exit(0)）");
+                    Environment.Exit(0);
+                    return;
+                }
+
+                // Clean legacy startup entries and synchronize to new executable
+                MigrateAndCleanAutoStartRegistry();
+
+                s_dispatcherQueue = DispatcherQueue.GetForCurrentThread();
+                AppLog.Info("APP", "DispatcherQueue 获取结果: " + (s_dispatcherQueue != null ? "成功" : "为空"));
+
+                // Initialize Windows 11 Acrylic Flyout Window
+                AppLog.Debug("APP", "开始创建 FlyoutWindow");
+                s_flyoutWindow = new FlyoutWindow();
+                AppLog.Info("APP", "FlyoutWindow 创建完成");
+
+                // Setup callbacks
+                s_onStateChange = OnDeviceStateChanged;
+                s_onBarClick = OnTaskbarBarClicked;
+                s_onTrayRightClick = OnTrayRightClicked;
+
+                NativeCore.RapooCore_SetCallbacks(s_onStateChange, s_onBarClick, s_onTrayRightClick);
+                AppLog.Info("APP", "原生回调已注册 (状态变更/任务栏点击/托盘右键)");
+
+                // Initialize native hardware telemetry and taskbar bar
+                AppLog.Debug("APP", "调用 RapooCore_Init 初始化原生层");
+                NativeCore.RapooCore_Init();
+                AppLog.Info("APP", "RapooCore_Init 返回，启动流程完成");
             }
-
-            // Clean legacy startup entries and synchronize to new executable
-            MigrateAndCleanAutoStartRegistry();
-
-            s_dispatcherQueue = DispatcherQueue.GetForCurrentThread();
-
-            // Initialize Windows 11 Acrylic Flyout Window
-            s_flyoutWindow = new FlyoutWindow();
-
-            // Setup callbacks
-            s_onStateChange = OnDeviceStateChanged;
-            s_onBarClick = OnTaskbarBarClicked;
-            s_onTrayRightClick = OnTrayRightClicked;
-
-            NativeCore.RapooCore_SetCallbacks(s_onStateChange, s_onBarClick, s_onTrayRightClick);
-
-            // Initialize native hardware telemetry and taskbar bar
-            NativeCore.RapooCore_Init();
+            catch (Exception ex)
+            {
+                AppLog.Fatal("APP", "OnLaunched 启动流程异常，应用将退出", ex);
+                throw;
+            }
         }
 
         private static void OnDeviceStateChanged()
         {
+            AppLog.Trace("APP", "收到原生状态变更回调，排队刷新 UI");
             s_dispatcherQueue?.TryEnqueue(() =>
             {
+                AppLog.Trace("APP", "UI 线程执行 FlyoutWindow.RefreshState");
                 s_flyoutWindow?.RefreshState();
             });
         }
 
         private static void OnTaskbarBarClicked()
         {
+            AppLog.Debug("APP", "收到任务栏点击回调，排队切换飞出窗口");
             s_dispatcherQueue?.TryEnqueue(() =>
             {
+                AppLog.Debug("APP", "UI 线程执行 FlyoutWindow.Toggle");
                 s_flyoutWindow?.Toggle();
             });
         }
 
         private static void OnTrayRightClicked(int x, int y)
         {
+            AppLog.Debug("APP", "收到托盘右键回调 x=" + x + " y=" + y);
             s_dispatcherQueue?.TryEnqueue(() =>
             {
                 ShowSettingsWindow();
@@ -105,14 +149,20 @@ namespace BatteryMonitor
             try
             {
                 using var key = Registry.CurrentUser.OpenSubKey(runRegKey, true);
-                if (key == null) return;
+                if (key == null)
+                {
+                    AppLog.Warn("REG", "无法打开自启动注册表键(HKCU\\" + runRegKey + ")，跳过迁移");
+                    return;
+                }
 
                 bool hadLegacyAutoStart = false;
                 foreach (var legacy in legacyNames)
                 {
-                    if (key.GetValue(legacy) != null)
+                    object? legacyValue = key.GetValue(legacy);
+                    if (legacyValue != null)
                     {
                         hadLegacyAutoStart = true;
+                        AppLog.Info("REG", "删除旧自启动项 " + legacy + " 原值=" + legacyValue);
                         key.DeleteValue(legacy, false);
                     }
                 }
@@ -122,18 +172,49 @@ namespace BatteryMonitor
                 {
                     if (hadLegacyAutoStart || key.GetValue(appRunName) != null)
                     {
+                        AppLog.Info("REG", "写入自启动项 " + appRunName + " = \"" + currentExePath + "\"");
                         key.SetValue(appRunName, $"\"{currentExePath}\"");
                     }
+                    else
+                    {
+                        AppLog.Debug("REG", "未开启自启动，注册表无需同步");
+                    }
+                }
+                else
+                {
+                    AppLog.Warn("REG", "Environment.ProcessPath 为空，跳过自启动项同步");
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                AppLog.Error("REG", "迁移自启动注册表项失败", ex);
+            }
         }
 
         public static void ExitApplication()
         {
-            NativeCore.RapooCore_Cleanup();
-            s_singleInstanceMutex?.ReleaseMutex();
+            AppLog.Info("APP", "ExitApplication 调用，开始清理原生层");
+            try
+            {
+                NativeCore.RapooCore_Cleanup();
+                AppLog.Info("APP", "RapooCore_Cleanup 返回");
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error("APP", "RapooCore_Cleanup 异常", ex);
+            }
+
+            try
+            {
+                s_singleInstanceMutex?.ReleaseMutex();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("APP", "释放单实例互斥量失败: " + ex.Message);
+            }
             s_singleInstanceMutex?.Dispose();
+            AppLog.Info("APP", "即将调用 Environment.Exit(0) 结束进程");
+            AppLog.Shutdown("ExitApplication");
             Environment.Exit(0);
         }
     }

@@ -81,11 +81,19 @@ namespace BatteryMonitor.Services
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         public static extern int RapooCore_GetBarPosition();
 
-        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-        public static extern void RapooCore_SetBarWidth(int width);
+
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
-        public static extern int RapooCore_GetBarWidth();
+        public static extern void RapooCore_SetBarDeviceCount(int count);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int RapooCore_GetBarDeviceCount();
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern void RapooCore_SetBarOffsetY(int offset);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern int RapooCore_GetBarOffsetY();
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         public static extern void RapooCore_SetBarSpacing(int spacing);
@@ -99,6 +107,13 @@ namespace BatteryMonitor.Services
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         [return: MarshalAs(UnmanagedType.I1)]
         public static extern bool RapooCore_IsBarShowIcon();
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        public static extern void RapooCore_SetBarShowPercent([MarshalAs(UnmanagedType.I1)] bool show);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public static extern bool RapooCore_IsBarShowPercent();
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         public static extern void RapooCore_SetBarIconSize(int size);

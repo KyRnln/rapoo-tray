@@ -32,11 +32,14 @@ enum Position {
 void SetPosition(int pos);
 int GetPosition();
 
-// Bar width adjustment (in 96-DPI base pixels: 100 ~ 280, default 140)
-void SetWidth(int width);
-int GetWidth();
+// Number of devices shown together on the bar (1 ~ 5, default 1), in device-manager order
+void SetDeviceCount(int count);
+int GetDeviceCount();
 
-// Vertical spacing between name/percentage and progress bar (0 ~ 8, default 2)
+// Vertical offset of the whole taskbar bar (-16 ~ +16, positive = up, default 2)
+void SetBarOffsetY(int offset);
+int GetBarOffsetY();
+
 void SetBarSpacing(int spacing);
 int GetBarSpacing();
 
@@ -44,7 +47,10 @@ int GetBarSpacing();
 void SetShowIcon(bool show);
 bool IsShowIcon();
 
-// Device Category Icon size adjustment (12 ~ 28, default 18)
+void SetShowPercent(bool show);
+bool IsShowPercent();
+
+// Device Category Icon size adjustment (12 ~ 28, default 16)
 void SetIconSize(int size);
 int GetIconSize();
 
@@ -52,7 +58,7 @@ int GetIconSize();
 void SetIconOffsetY(int offset);
 int GetIconOffsetY();
 
-// Taskbar bar text font size (9 ~ 16, default 13)
+// Taskbar bar text font size (9 ~ 16, default 15)
 void SetFontSize(int size);
 int GetFontSize();
 

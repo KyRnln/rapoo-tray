@@ -20,3 +20,7 @@ dist/
 # OS temporary files
 Thumbs.db
 Desktop.ini
+
+# Code-signing private keys
+*.pfx
+*.p12
