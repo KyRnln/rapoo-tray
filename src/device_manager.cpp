@@ -1,5 +1,7 @@
 #include "device_manager.h"
 #include "zhuaudio_zg4.h"
+#include "vgn_battery.h"
+#include <ctime>
 extern "C" {
 #include <hidsdi.h>
 }
@@ -721,142 +723,21 @@ static bool VgnChecksumValid(const BYTE* buf) {
     return (BYTE)(0x55 - sum) == buf[VGN_REPORT_LEN - 1];
 }
 
-// Voltage -> percentage table from the official driver (voltageToLevel). Each entry is one 5%
-// step and the value is interpolated linearly between neighbours; above the last entry the level
-// is 100, or 99 while charging. Both the web driver and the desktop client render this converted
-// value, so we do the same and only fall back to the raw gauge byte when no voltage is reported.
-static const int VGN_VOLTAGE_TABLE[] = {
-    3050, 3420, 3480, 3540, 3600, 3660, 3720, 3760, 3800, 3840, 3880,
-    3920, 3940, 3960, 3980, 4000, 4020, 4040, 4060, 4080, 4110
-};
-static const int VGN_VOLTAGE_COUNT = (int)(sizeof(VGN_VOLTAGE_TABLE) / sizeof(VGN_VOLTAGE_TABLE[0]));
-
-static int VgnVoltageToLevel(int voltage, bool charging) {
-    const int last = VGN_VOLTAGE_TABLE[VGN_VOLTAGE_COUNT - 1];
-    double level = 0.0;
-
-    if (voltage > last) {
-        level = charging ? 99.0 : 100.0;
-    } else {
-        int index = -1;
-        for (int i = 0; i < VGN_VOLTAGE_COUNT; ++i) {
-            if (voltage < VGN_VOLTAGE_TABLE[i]) {
-                index = i;
-                break;
-            }
-        }
-        if (index != -1) {
-            if (index == 0) {
-                level = 0.0;
-            } else {
-                double interval = (VGN_VOLTAGE_TABLE[index] - VGN_VOLTAGE_TABLE[index - 1]) / 5.0;
-                level = (voltage - VGN_VOLTAGE_TABLE[index - 1]) / interval + (index - 1) * 5.0;
-            }
-            if (level == 0.0 || level == 15.0) level += 1.0;
-        }
-    }
-
-    return (int)lround(level);
-}
-
-// Official battery smoothing (JmServe Battery module): the displayed level only moves in small
-// steps so it never jumps. On the first frame of a session we start from the live value instead
-// of a persisted one, which is what made the official web driver stick at a stale percentage.
-struct VgnSmoothState {
-    bool inited = false;
-    int display = 0;
-    int fact = 0;
-    int raw = 0;
-    bool charging = false;
-    bool lowBattery = false;
-    int fullCount = 0;
-    bool level1Enable = true;
-    bool level2Enable = false;
-    DWORD lastTick10 = 0;
-    DWORD lastTick60 = 0;
-};
 static std::map<std::wstring, VgnSmoothState> g_vgnSmooth;
 
-static int VgnSmoothLevel(const std::wstring& key, int rawLevel, int voltage, bool charging,
-                          DWORD nowTick) {
-    VgnSmoothState& s = g_vgnSmooth[key];
-
-    int fact = (voltage > 0) ? VgnVoltageToLevel(voltage, charging) : rawLevel;
-    if (fact < 0) fact = 0;
-    if (fact > 100) fact = 100;
-
-    if (!s.inited) {
-        s.inited = true;
-        s.display = fact;
-        s.fact = fact;
-        s.raw = rawLevel;
-        s.charging = charging;
-        s.lastTick10 = nowTick;
-        s.lastTick60 = nowTick;
-        return s.display;
-    }
-
-    s.fact = fact;
-    s.raw = rawLevel;
-    s.charging = charging;
-
-    // level1TimerTick: one step per 10 seconds.
-    DWORD ticks10 = (nowTick - s.lastTick10) / 10000;
-    if (ticks10 > 0) {
-        s.lastTick10 += ticks10 * 10000;
-        for (DWORD i = 0; i < ticks10 && s.level1Enable; ++i) {
-            if (s.charging) {
-                if (fact > s.display && fact < 100) {
-                    if (fact - 10 > s.display) s.display++;
-                    if (s.display >= 85) {
-                        s.level1Enable = false;
-                        s.level2Enable = true;
-                    }
-                }
-            } else {
-                if (fact < s.display && s.display > 0) s.display--;
-            }
+static VgnSmoothState& VgnHistory(const std::wstring& modelKey) {
+    auto [entry, inserted] = g_vgnSmooth.try_emplace(modelKey);
+    if (inserted) {
+        uint64_t record = 0;
+        DWORD bytes = sizeof(record);
+        const auto name = L"VgnHistory:" + modelKey;
+        if (RegGetValueW(HKEY_CURRENT_USER, REG_BAT_SUBKEY, name.c_str(), RRF_RT_REG_QWORD,
+                nullptr, &record, &bytes) == ERROR_SUCCESS &&
+            RestoreVgnLevel(entry->second, record, std::time(nullptr), GetTickCount())) {
+            BMLOG_INFO("VGN", "恢复近期电量 %ls %d%%", modelKey.c_str(), entry->second.display);
         }
     }
-
-    // level2TimerTick: one step per 60 seconds.
-    DWORD ticks60 = (nowTick - s.lastTick60) / 60000;
-    if (ticks60 > 0) {
-        s.lastTick60 += ticks60 * 60000;
-        for (DWORD i = 0; i < ticks60 && s.level2Enable; ++i) {
-            if (s.display < 99 && s.charging) s.display++;
-            if (s.display > 100) s.display = 100;
-        }
-    }
-
-    // setDisplayLevel()
-    if (s.display >= 85 && fact >= 95 && s.charging) {
-        s.level1Enable = false;
-        s.level2Enable = true;
-    } else {
-        s.level1Enable = true;
-        s.level2Enable = false;
-    }
-
-    if (!s.charging) {
-        s.fullCount = 0;
-        if (rawLevel == 0) {
-            s.display = 0;
-        } else if (s.display >= 15 && rawLevel <= 15 && !s.lowBattery) {
-            s.lowBattery = true;
-            s.display = 15;
-        }
-    } else {
-        s.lowBattery = false;
-        if (rawLevel == 100) {
-            if (s.fullCount < 10) s.fullCount++;
-            if (s.fullCount == 8) s.display = 100;
-        } else {
-            s.fullCount = 0;
-        }
-    }
-
-    return s.display;
+    return entry->second;
 }
 
 // Build a 17-byte request frame. [3..4] carry the flash address, [5] the length (flash read length
@@ -988,7 +869,7 @@ static bool VgnExchange(HANDLE hDev, const BYTE* req, BYTE cmd, DWORD budgetMs, 
     return result;
 }
 
-static bool QueryVgnDeviceBattery(HANDLE hDev, const std::wstring& key,
+static bool QueryVgnDeviceBattery(HANDLE hDev, const std::wstring& key, const std::wstring& modelKey,
                                   bool& outOnline, int& outBat, bool& outCharging) {
     outOnline = false;
     outBat = 0;
@@ -1031,21 +912,23 @@ static bool QueryVgnDeviceBattery(HANDLE hDev, const std::wstring& key,
     bool charging = (frame[7] == 1);
     int voltage = ((int)frame[8] << 8) + (int)frame[9];
 
-    // Both the official web driver and the desktop client render voltageToLevel(voltage); the raw
-    // gauge byte is only used when no voltage is reported. Keep the same rule so our number tracks
-    // the official UIs instead of sticking on the gauge byte.
     int bat = (voltage > 0) ? VgnVoltageToLevel(voltage, charging) : rawLevel;
     BMLOG_DEBUG("VGN",
         "VGN 电量原始帧 设备=%ls rawLevel=%d 电压=%dmV 充电=%d 换算电量=%d 帧=%s",
         key.c_str(), rawLevel, voltage, (int)charging, bat,
         BmLog::HexString(frame, VGN_REPORT_LEN).c_str());
-    if (bat < 1 || bat > 100) {
+    outBat = VgnSmoothLevel(VgnHistory(modelKey), key, rawLevel, voltage, charging, GetTickCount());
+    if (outBat < 0) {
         BMLOG_WARN("VGN", "VGN 电量换算越界 设备=%ls 电量=%d，丢弃本次结果", key.c_str(), bat);
         return false;
     }
 
-    // Apply the official smoothing so the tray/flyout value never jumps.
-    outBat = VgnSmoothLevel(key, rawLevel, voltage, charging, GetTickCount());
+    const uint64_t record = (static_cast<uint64_t>(std::time(nullptr)) << 8) | outBat;
+    const auto name = L"VgnHistory:" + modelKey;
+    if (RegSetKeyValueW(HKEY_CURRENT_USER, REG_BAT_SUBKEY, name.c_str(), REG_QWORD,
+                        &record, sizeof(record)) != ERROR_SUCCESS) {
+        BMLOG_WARN("VGN", "保存近期电量失败 %ls", modelKey.c_str());
+    }
     outOnline = true;
     outCharging = charging;
     BMLOG_INFO("VGN", "VGN 电量查询成功 设备=%ls 电量=%d%% 充电=%d 电压=%dmV",
@@ -1549,6 +1432,11 @@ static bool QueryRazerDeviceStatus(HANDLE hDev, const std::wstring& key, bool& o
     return outOnline;
 }
 
+static std::wstring VgnModelKey(const State& device) {
+    if (!device.defaultModelName[0] || !wcscmp(device.defaultModelName, L"VGN 外设")) return device.id;
+    return std::wstring(device.defaultModelName) + L"|" + device.category;
+}
+
 static std::vector<State> DiscoverExternalBatteryDevices() {
     std::map<std::wstring, State> extMap;
     BMLOG_TRACE("DEVICE", "开始枚举外部电池设备");
@@ -1951,11 +1839,13 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                         int cached = isMouse ? LoadCachedBattery(st.id, -1) : -1;
                         st.hasBattery = cached >= 0;
                         st.battery = st.hasBattery ? cached : 0;
-                        const auto reading = g_vgnSmooth.find(key);
-                        if (isMouse && reading != g_vgnSmooth.end() && reading->second.inited) {
-                            st.hasBattery = true;
-                            st.battery = reading->second.display;
-                            st.isCharging = reading->second.charging;
+                        if (isMouse) {
+                            const auto& reading = VgnHistory(VgnModelKey(st));
+                            if (reading.recent(GetTickCount())) {
+                                st.hasBattery = true;
+                                st.battery = reading.display;
+                                if (reading.endpoint == key) st.isCharging = reading.charging;
+                            }
                         }
 
                         BMLOG_INFO("VGN",
@@ -1997,7 +1887,7 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                             bool online = false;
                             int bat = 0;
                             bool charging = false;
-                            bool queried = QueryVgnDeviceBattery(hRw, key, online, bat, charging);
+                            bool queried = QueryVgnDeviceBattery(hRw, key, VgnModelKey(st), online, bat, charging);
                             BMLOG_DEBUG("VGN", "VGN 电量查询返回 键=%ls 成功=%d online=%d 电量=%d 充电=%d",
                                 key.c_str(), (int)queried, (int)online, bat, (int)charging);
                             if (queried) {
@@ -2046,6 +1936,11 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
         SetupDiDestroyDeviceInfoList(hHidInfo);
     }
 
+    for (auto entry = g_vgnLastQueryTick.begin(); entry != g_vgnLastQueryTick.end();) {
+        if (extMap.find(entry->first) == extMap.end()) entry = g_vgnLastQueryTick.erase(entry);
+        else ++entry;
+    }
+
     // Deduplicate VGN entries sharing the same product name + category but different ContainerIds.
     // A VGN mouse exposes two nodes simultaneously when the USB cable is plugged in:
     //   PID_1A31 (2.4G receiver) + PID_1036 (USB cable). We merge them into ONE entry,
@@ -2056,7 +1951,7 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
         const State& s = kv.second;
         bool isVgn = (wcsstr(s.brandName, L"VGN") != nullptr);
         if (isVgn) {
-            std::wstring mergeKey = std::wstring(s.defaultModelName) + L"|" + s.category;
+            std::wstring mergeKey = VgnModelKey(s);
             auto it = seenIdx.find(mergeKey);
             if (it != seenIdx.end()) {
                 State& existing = out[it->second];
