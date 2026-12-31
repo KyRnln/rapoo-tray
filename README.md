@@ -2,10 +2,10 @@
   <img src="res/about-logo.png" height="160" alt="Battery Monitor logo" />
   <h1>Battery Monitor</h1>
   <p><b>轻量化游戏外设电量 / 状态托盘监控</b></p>
-  <p><sub>雷柏（Rapoo）全功能控制 · 多品牌电量聚合 · Windows 11 原生 Fluent 界面</sub></p>
+  <p><sub>多品牌电量监控 · 雷柏外设控制 · 竹林鸟烛龙 ZG4 耳机设置</sub></p>
 
   <p>
-    <a href="https://github.com/KyRnln/rapoo-tray/releases"><img src="https://img.shields.io/badge/Release-v2.0.0-blue?style=flat-square" alt="Release" /></a>
+    <a href="https://github.com/KyRnln/rapoo-tray/releases"><img src="https://img.shields.io/badge/GitHub-Releases-blue?style=flat-square" alt="GitHub Releases" /></a>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?style=flat-square&logo=windows" alt="Platform" />
     <img src="https://img.shields.io/badge/Framework-WinUI%203%20%2F%20Windows%20App%20SDK-0078D4?style=flat-square&logo=windows" alt="Framework" />
     <img src="https://img.shields.io/badge/Language-.NET%208%20%2B%20C%2B%2B17-512BD4?style=flat-square&logo=dotnet" alt="Language" />
@@ -19,7 +19,7 @@
 
 Battery Monitor 是一款面向 Windows 10 / 11 的外设电量监控工具。它通过 C++ HID 核心读取设备状态，用 WinUI 3 展示鼠标、键盘、耳机等设备的电量和连接信息。
 
-> **版本说明**：当前版本包含紧凑任务栏与 DirectWrite 渲染、VGN 双接口修复、竹林鸟 ZG4 支持及自动签名。下载前请查看 [发行说明](https://github.com/KyRnln/rapoo-tray/releases)。
+本文介绍 `main` 分支的功能。下载版的功能和系统要求见 [GitHub Releases](https://github.com/KyRnln/rapoo-tray/releases)。
 
 ## 任务栏与浮窗
 
@@ -29,6 +29,7 @@ Battery Monitor 是一款面向 Windows 10 / 11 的外设电量监控工具。�
 | :--- | :--- |
 | 悬停在某个设备上 | 查看设备名称和电量，便于区分同类设备 |
 | 左键单击任务栏电量区 | 打开或收起设备列表，查看连接方式及设备支持的详细参数 |
+| 单击浮窗内带箭头的 ZG4 设备卡片 | 打开这台耳机的独立设置窗口，再次单击可回到同一窗口 |
 | 右键单击任务栏电量区或托盘图标 | 打开设置，可调整外观、重命名设备、置顶设备或设置开机启动 |
 | 单击浮窗中的刷新按钮 | 请求重新读取设备状态 |
 
@@ -50,11 +51,32 @@ Battery Monitor 是一款面向 Windows 10 / 11 的外设电量监控工具。�
 
 深浅主题使用独立缓存。深色模式的覆盖率补偿公式为 `α′ = α^0.8`（α 取值 0～1），仅在生成字形缓存时计算。图标大小、字号或 DPI 改变导致像素尺寸变化时，程序会重建缓存。
 
-### 设备适配更新
+### VGN 设备
 
-- **VGN Dragonfly F2 系列**：USB 线和 2.4G 接收器同时连接时合并为一个设备。有效查询结果优先于缓存，避免无线接收器的旧电量覆盖 USB 充电读数。两个接口读数同等有效时优先使用 USB。
-- **VGN 参数**：支持的型号可在浮窗查看 DPI、档位、回报率、LOD、休眠时间、运动同步、传感器角度和消抖。参数通过只读查询获取。
-- **竹林鸟烛龙 ZG4**：通过匹配的 2.4G 接收器读取在线状态和电量，充电标志尚待实机验证。
+**Dragonfly F2 系列** 同时连接 USB 线和 2.4G 接收器时，浮窗只显示一张设备卡片。两个接口共用近期电量记录。程序优先采用实时读数，两个接口读数同等有效时优先使用 USB。
+
+支持的型号可在浮窗查看 DPI、档位、回报率、LOD、休眠时间、运动同步、传感器角度和消抖。参数通过只读查询获取。
+
+## 🎧 竹林鸟烛龙 ZG4 独立设置
+
+插入 ZG4 的 **2.4G 接收器** 并打开耳机。单击任务栏电量区，再单击浮窗中带箭头的 **ZG4 设备卡片**。窗口顶部显示耳机图、连接状态和电量。
+
+| 浅色主题 | 深色主题 |
+| :---: | :---: |
+| ![浅色设置页，左上角显示黑色 ZG4 耳机](.screenshots/zg4-settings-light.png) | ![深色设置页，左上角显示银白色 ZG4 耳机](.screenshots/zg4-settings-dark.png) |
+
+上图使用模拟设备数据。耳机产品图来自竹林鸟 Z HUB，随程序提供。
+
+| 页面 | 操作 |
+| :--- | :--- |
+| **音频** | 调整耳机、麦克风和提示音的音量与静音状态，设置虚拟 7.1 环绕声、通话音效和麦克风侦听。单击 **应用音频设置** 提交更改。 |
+| **均衡器** | 读取耳机当前曲线，或从 23 套内置预设中选择一套。可调整十个频段的频率、Q 值、增益和滤波器类型，以及总增益。单击 **应用到耳机** 后，程序会写入并读回曲线进行核对。 |
+| **底座** | 连接耳机和底座后单击 **刷新**，在均衡器页选好曲线，再从底座页的六个位置中选择一个，单击 **写入所选位置**。灯效、亮度、速度和颜色通过 **应用灯光** 单独保存。 |
+| **设备** | 查看耳机和接收器的固件版本、MAC 地址及型号标识。定时关机可选 5、10、15、30 或 60 分钟，也可关闭。恢复默认设置、恢复出厂设置和解除配对均需再次确认。 |
+
+切换页面会保留正在编辑的内容。单击窗口右上角的 **刷新** 会重新读取设备并放弃尚未应用的更改。刷新前可先保存自定义曲线，本地预设文件位于 `%LOCALAPPDATA%\BatteryMonitor\zg4-eq.json`。若某套预设已占用另一个底座位置，请先另存为新预设，再写入目标位置。
+
+耳机离线时，接收器仍可提供设备信息，已连接的底座仍可调整灯光。程序检测到本机的 Z HUB 或随附的 ZG4 手册后，会在 **设备** 页显示对应入口。固件升级由 Z HUB 完成，升级后单击 **刷新** 读取新版本。
 
 ---
 
@@ -74,11 +96,11 @@ Battery Monitor 是一款面向 Windows 10 / 11 的外设电量监控工具。�
 
 ### 🎧 多品牌外设（标准化电量聚合）
 
-| 品牌 | 识别方式 | 可读取内容 | 支持状态 |
+| 品牌 | 识别方式 | 支持功能 | 支持状态 |
 | :--- | :--- | :--- | :---: |
 | **罗技 Logitech** | HID++ 2.0 统一电量 (`VID_046D`) | 电量、充电状态 | ✅ 支持 |
 | **西伯利亚 Xiberia** | 私有耳机协议 (`VID_36F9`) | 电量、在线状态 | ✅ 支持 |
-| **竹林鸟 ZhuAudio 烛龙 ZG4** | 2.4G 接收器 (`3654:5055`，产品名 `ZhuAudio ZG4`) | 电量、在线状态、充电标志（充电待实测） | ✅ 已实测在线电量 |
+| **竹林鸟 ZhuAudio 烛龙 ZG4** | 2.4G 接收器 (`3654:5055`，产品名 `ZhuAudio ZG4`) | 电量、连接状态、音频、均衡器、底座、定时关机和设备管理 | 已实测在线状态与电量。充电、底座灯光和设置写入待实机验证 |
 | **雷蛇 Razer** | 专有 91 字节 Feature Report 协议 (`VID_1532`) | 电量、充电状态、2.4G HyperSpeed 连接识别、休眠保活 | ✅ 支持 |
 | **黑峡谷 Hyeku** | 2.4G 无线接收器识别 (`VID_32C2`) | 键盘设备聚合、2.4G 无线状态监控、自定义命名与置顶 | ✅ 支持 |
 | **VGN 游戏外设** | `y2` 私有协议 (`VID_391D` / `VID_3837` / `VID_258A`，UsagePage `0xFF02`，Report ID `0x08`) | 电量、连接模式（USB 有线 / 2.4G 无线）、充电状态、**只读** DPI / 档位 / 回报率 / LOD / 休眠 / 消抖 / 运动同步 | ✅ 支持 |
@@ -160,32 +182,38 @@ Battery Monitor 是一款面向 Windows 10 / 11 的外设电量监控工具。�
   - 请求帧：`[0]=0x08 [1]=cmd [2]=0 [3]=addrHi [4]=addrLo [5]=len [6..15]=payload [16]=(0x55 - sum([0..15])) & 0xFF`
   - 应答帧：`[1]=cmd 回显 [5]=子类型 [6]=原始电量 [7]=充电标志 [8..9]=电压 mV（大端）[16]=校验`
   - **必须按官方顺序唤醒**：`0x03 DeviceOnLine` → `0x02 PCDriverStatus` → `0x08 ReadFlashData(addr=0,len=10)` → `0x04 BatteryLevel`；休眠中的鼠标对单独的电量查询完全不应答。
-  - 电量按官方 `voltageToLevel()` 电压表换算，并套用官方平滑算法（充电缓慢爬升、放电每 10 秒最多降 1%），不会跳电。
+  - 程序根据电压和充电状态换算电量，切换有线与无线连接时沿用近期读数。重新启动后可恢复 30 分钟内的电量记录。拔线后，若设备上报值与电压换算值接近且都明显高于显示值，程序会校准电量。详见 [VGN 电量计算](src/vgn_battery.h)。
   - 只读参数通过 `0x08 ReadFlashData` 读取 EEPROM（`addr 0 / 10 / 160 / 170 / 189` 与 3955 传感器 DPI 区 `6912`），**从不写入设备**。传感器角度开关取自 `AngleTuneState`（addr 191），微调值取自 `AngleTune`（addr 189），两者按官方 `0x55` 校验位判定有效性。
   - 电量查询与外部设备扫描均为 60 秒一次；只读 EEPROM 参数每 10 分钟刷新一次，读取失败时约 30 秒重试；插拔设备或点击刷新按钮会立即触发。全屏游戏期间暂停 HID 扫描。
   - 有线/无线按 PID 区分：`VID_391D PID_1036` 为 USB 线连接，`VID_391D PID_1A31` 为 2.4G 接收器。合并两个接口后优先显示 USB 连接，充电状态以选用的电量读数为准。
+
+### 4. ZG4 设备设置
+
+设置窗口通过设备 ID 匹配接收器，读取设置时核对型号 `MID 0x1005`。耳机播放音量、麦克风音量和麦克风侦听通过对应的 Windows 音频端点调整。均衡器、提示音、定时关机和底座灯光通过 HID 通道读写。
+
+电量轮询与设置请求依次访问接收器。查询超时或回复不完整时，程序会重试一次。设置指令只发送一次，音频、均衡器、定时和灯光等设置会读取设备返回值进行核对。实现见 [ZG4 通信协议](src/zhuaudio_zg4.h)、[设备设置](Services/Zg4Device.cs) 和 [Windows 音频控制](Services/Zg4Audio.cs)。
 
 ---
 
 ## 🛠️ 源码编译 (Build from Source)
 
-环境要求：Windows 10 / 11 (x64)，配备 .NET 8 SDK 与 MinGW-w64 (GCC 9+)。
+编译环境为 Windows 10 / 11 (x64)、.NET 8 SDK 和 MinGW-w64 (GCC 9+)。DirectWrite 渲染需要工具链提供 `dwrite_2.h` 和 `wrl/client.h`。
 
-### 1. 一键编译全自包含便携独立程序 (Portable Release)
-运行根目录下的自动化构建脚本：
-```cmd
-build.bat
+### 1. 编译并运行便携版 (Release)
+
+在项目根目录打开 PowerShell 或命令提示符，运行以下命令。
+
+```powershell
+.\build.bat
 ```
-- **输出可执行文件**：`bin\Release\BatteryMonitor.exe`
-- **特性**：全自包含（Self-Contained），内置所有运行时与 Windows App SDK 组件，**完全免安装**，双击即可直接运行使用。
 
-### 代码签名与完整性级别
+脚本先关闭当前 Windows 会话中从本项目 `bin` 目录启动的实例，编译 C++ 核心并发布 WinUI 3 应用。签名和完整性设置完成后，脚本会自动启动 `bin\Release\BatteryMonitor.exe`。
 
-- **DirectWrite**：使用包含 `dwrite_2.h` 和 `wrl/client.h` 的 MinGW-w64 工具链，原生库链接参数包含 `-ldwrite`。
-- **Authenticode 签名**：构建脚本在发布后签名 `BatteryMonitor.exe` 和 `rapoo_core.dll`。
-- **完整性级别**：构建末尾会把 `BatteryMonitor.exe` 和 `rapoo_core.dll` 的强制完整性标签设为 `Medium`。如果项目目录被沙盒标记为 `Low`，程序会继承低完整性级别，出现进程已启动但任务栏条、托盘图标不显示的情况。
+便携版包含 .NET 运行时、Windows App SDK 和设备资源。复制到其他电脑时，请保留整个 `bin\Release` 目录。编译中间文件位于 `obj` 目录。
 
-#### 代码签名（Authenticode）
+#### 代码签名与完整性级别
+
+构建脚本会为 `BatteryMonitor.exe` 和 `rapoo_core.dll` 添加并验证 Authenticode 签名，然后将两个文件的强制完整性标签设为 `Medium`。若项目目录带有 `Low` 标签，这一步可以避免程序继承低完整性级别，导致任务栏条和托盘图标无法显示。
 
 默认没有配置证书时，构建脚本会创建一张仅用于本机的自签名开发证书，并将它加入当前 Windows 用户的受信任根和受信任发布者存储。这样本机可以验证文件签名，但**其他电脑仍不会信任这张证书，SmartScreen 仍可能提示未知发布者**。
 
@@ -196,23 +224,25 @@ $env:BATTERYMONITOR_SIGN_PFX = "C:\secure\codesign.pfx"
 $env:BATTERYMONITOR_SIGN_PFX_PASSWORD = "PFX密码"
 # 可选：自定义时间戳服务器；设为 none 则不签名时间戳
 $env:BATTERYMONITOR_SIGN_TIMESTAMP = "http://timestamp.digicert.com"
-build.bat
+.\build.bat
 ```
 
 也可以使用已安装到证书存储的证书指纹：
 
 ```powershell
 $env:BATTERYMONITOR_SIGN_THUMBPRINT = "证书指纹"
-build.bat
+.\build.bat
 ```
 
 `.pfx` 文件及其密码不要提交到仓库。签名后的文件可用 `Get-AuthenticodeSignature` 检查状态是否为 `Valid`。普通代码签名证书仍可能需要积累信誉；EV 代码签名证书通常能更快通过 SmartScreen。
 
 ### 2. 编译 TrafficMonitor 插件 (可选)
+
 ```cmd
 cd plugin
 build_plugin.bat
 ```
+
 输出产物：`bin\rapoo-plugin.dll`
 
 ---
