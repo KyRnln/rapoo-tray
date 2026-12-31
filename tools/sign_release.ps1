@@ -7,6 +7,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Load the host's certificate provider before using its -CodeSigningCert parameter.
+Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1')
+
 if ([string]::IsNullOrWhiteSpace($ReleaseDir)) {
     $ReleaseDir = Join-Path $PSScriptRoot "..\bin\Release"
 }
@@ -67,7 +70,10 @@ if (-not $Cert.HasPrivateKey) {
     throw "The selected signing certificate has no private key: $($Cert.Subject) [$($Cert.Thumbprint)]"
 }
 
-if ($Cert.Subject -eq $DevSubject) {
+if ($Cert.Subject -eq $DevSubject -and (
+    -not (Test-Path "Cert:\CurrentUser\TrustedPublisher\$($Cert.Thumbprint)") -or
+    -not (Test-Path "Cert:\CurrentUser\Root\$($Cert.Thumbprint)")
+)) {
     # A self-signed development certificate is only trusted on this Windows account
     # after it is installed in both the user's root and trusted-publisher stores.
     $cerPath = Join-Path ([System.IO.Path]::GetTempPath()) "BatteryMonitorLocalSigning-$($Cert.Thumbprint).cer"

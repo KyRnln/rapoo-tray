@@ -10,6 +10,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Platform>x64</Platform>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <OutputPath Condition="'$(Configuration)' == 'Release'">obj\build\$(Platform)\$(Configuration)\</OutputPath>
     <UseWinUI>true</UseWinUI>
     <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsPackageType>None</WindowsPackageType>
@@ -26,7 +27,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="bin\rapoo_core.dll">
+    <EmbeddedResource Include="res\zg4_eq_presets.json" LogicalName="BatteryMonitor.res.zg4_eq_presets.json" />
+    <Content Include="res\zg4-headset-*.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="obj\native\rapoo_core.dll">
       <Link>rapoo_core.dll</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

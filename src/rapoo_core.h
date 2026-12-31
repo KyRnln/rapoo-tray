@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -61,6 +62,14 @@ RAPOO_API void RapooCore_SetCallbacks(
 RAPOO_API int RapooCore_GetDeviceCount();
 RAPOO_API bool RapooCore_GetDevice(int index, DeviceStateExport* outState);
 RAPOO_API bool RapooCore_GetPrimaryDevice(DeviceStateExport* outState);
+
+// IsZg4 only consults the discovery snapshot. Exchange uses its exact receiver path.
+RAPOO_API bool RapooCore_IsZg4(const wchar_t* deviceId);
+// Operation: 0 read property, 1 set device, 2 query receiver, 3 set receiver.
+// Returns bytes read or 0 for confirmed writes. Errors: -1 unavailable, -2 timeout,
+// -3 I/O, -4 invalid request, -5 incomplete or invalid response.
+RAPOO_API int RapooCore_Zg4Exchange(const wchar_t* deviceId, int operation, int command,
+    const uint8_t* parameters, int count, uint8_t* response, int capacity);
 
 RAPOO_API void RapooCore_Refresh();
 RAPOO_API void RapooCore_SetPinned(const wchar_t* deviceId);

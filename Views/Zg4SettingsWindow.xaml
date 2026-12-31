@@ -1,0 +1,278 @@
+<Window
+    x:Class="BatteryMonitor.Views.Zg4SettingsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="ZG4 设备设置">
+    <Grid x:Name="Root" Background="Transparent">
+        <Grid.Resources>
+            <Style x:Key="DeviceCard" TargetType="StackPanel">
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="Padding" Value="18,14" />
+                <Setter Property="Spacing" Value="10" />
+            </Style>
+            <Style x:Key="SectionTitle" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="16" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+            <Style x:Key="Secondary" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+            <Style x:Key="Reading" TargetType="TextBlock">
+                <Setter Property="Width" Value="46" />
+                <Setter Property="TextAlignment" Value="Right" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+            <Style x:Key="VolumeMute" TargetType="ToggleSwitch">
+                <Setter Property="OffContent" Value="有声" />
+                <Setter Property="OnContent" Value="静音" />
+                <Setter Property="Width" Value="96" />
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="HorizontalAlignment" Value="Right" />
+            </Style>
+        </Grid.Resources>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <Grid Margin="28,18,28,10" ColumnSpacing="16" MaxWidth="890">
+            <Grid.Resources>
+                <ResourceDictionary>
+                    <ResourceDictionary.ThemeDictionaries>
+                        <ResourceDictionary x:Key="Light">
+                            <BitmapImage x:Key="Zg4Headset" UriSource="ms-appx:///res/zg4-headset-black.png" />
+                        </ResourceDictionary>
+                        <ResourceDictionary x:Key="Default">
+                            <BitmapImage x:Key="Zg4Headset" UriSource="ms-appx:///res/zg4-headset-silver.png" />
+                        </ResourceDictionary>
+                    </ResourceDictionary.ThemeDictionaries>
+                </ResourceDictionary>
+            </Grid.Resources>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Image x:Name="HeadsetImage" Source="{ThemeResource Zg4Headset}" Width="64" Height="58"
+                   Stretch="Uniform" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw" />
+            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                <TextBlock x:Name="DeviceName" Style="{ThemeResource SubtitleTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="Connection" Style="{StaticResource Secondary}" />
+            </StackPanel>
+            <Button x:Name="RefreshButton" Grid.Column="2" Click="OnRefresh" ToolTipService.ToolTip="重新读取设备，放弃尚未应用的更改">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                    <TextBlock Text="刷新" />
+                </StackPanel>
+            </Button>
+        </Grid>
+        <SelectorBar x:Name="Tabs" Grid.Row="1" MaxWidth="890" Margin="22,0,22,0">
+            <SelectorBar.Items>
+                <SelectorBarItem Text="音频" />
+                <SelectorBarItem Text="均衡器" />
+                <SelectorBarItem Text="底座" />
+                <SelectorBarItem Text="设备" />
+            </SelectorBar.Items>
+        </SelectorBar>
+        <Grid Grid.Row="2" Height="4">
+            <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+            <ProgressBar x:Name="Progress" Visibility="Collapsed" />
+        </Grid>
+        <ScrollViewer Grid.Row="3" x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <Grid Margin="26,16,26,16" MaxWidth="890">
+                <TextBlock x:Name="Unavailable" Style="{StaticResource Secondary}" HorizontalAlignment="Center" Margin="0,52,0,0" />
+                <ContentControl x:Name="Editor" HorizontalContentAlignment="Stretch" Visibility="Collapsed">
+                    <Grid>
+                        <StackPanel x:Name="AudioPage" Spacing="12">
+                            <StackPanel Style="{StaticResource DeviceCard}">
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="84" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="耳机" Style="{StaticResource SectionTitle}" />
+                                    <Slider x:Name="PlayVolume" Grid.Column="1" AutomationProperties.Name="耳机音量" />
+                                    <TextBlock x:Name="PlayValue" Grid.Column="2" Style="{StaticResource Reading}" />
+                                    <ToggleSwitch x:Name="PlayMuted" Grid.Column="3" Style="{StaticResource VolumeMute}" AutomationProperties.Name="耳机静音" />
+                                </Grid>
+                                <Grid>
+                                    <TextBlock Text="虚拟 7.1 环绕声" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="Surround" Width="168" HorizontalAlignment="Right" AutomationProperties.Name="虚拟 7.1 环绕声">
+                                        <x:String>关闭</x:String>
+                                        <x:String>小房间</x:String>
+                                        <x:String>中房间</x:String>
+                                        <x:String>大房间</x:String>
+                                    </ComboBox>
+                                </Grid>
+                            </StackPanel>
+                            <StackPanel Style="{StaticResource DeviceCard}">
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="84" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="麦克风" Style="{StaticResource SectionTitle}" />
+                                    <Slider x:Name="MicVolume" Grid.Column="1" AutomationProperties.Name="麦克风音量" />
+                                    <TextBlock x:Name="MicValue" Grid.Column="2" Style="{StaticResource Reading}" />
+                                    <ToggleSwitch x:Name="MicrophoneMuted" Grid.Column="3" Style="{StaticResource VolumeMute}" AutomationProperties.Name="麦克风静音" />
+                                </Grid>
+                                <Grid>
+                                    <TextBlock Text="通话音效" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="MicEffect" Width="168" HorizontalAlignment="Right" AutomationProperties.Name="通话音效">
+                                        <x:String>标准通话</x:String>
+                                        <x:String>高清人声</x:String>
+                                        <x:String>厚重人声</x:String>
+                                        <x:String>柔和人声</x:String>
+                                    </ComboBox>
+                                </Grid>
+                                <Grid>
+                                    <TextBlock Text="侦听麦克风" VerticalAlignment="Center" />
+                                    <ToggleSwitch x:Name="MonitorMic" Width="96" HorizontalAlignment="Right" MinWidth="0" OffContent="关闭" OnContent="开启" AutomationProperties.Name="侦听麦克风" />
+                                </Grid>
+                            </StackPanel>
+                            <StackPanel Style="{StaticResource DeviceCard}">
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="84" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="提示音" Style="{StaticResource SectionTitle}" />
+                                    <Slider x:Name="PromptVolume" Grid.Column="1" Minimum="1" Maximum="16" TickFrequency="1" TickPlacement="Outside" AutomationProperties.Name="提示音音量" />
+                                    <TextBlock x:Name="PromptValue" Grid.Column="2" Style="{StaticResource Reading}" />
+                                    <ToggleSwitch x:Name="PromptMuted" Grid.Column="3" Style="{StaticResource VolumeMute}" AutomationProperties.Name="提示音静音" />
+                                </Grid>
+                            </StackPanel>
+                            <Grid Margin="0,4,0,0">
+                                <HyperlinkButton Content="Windows 录音设置" Click="OnRecordingSettings" />
+                                <Button x:Name="ApplyAudio" Content="应用音频设置" HorizontalAlignment="Right" Style="{ThemeResource AccentButtonStyle}" Click="OnApplyAudio" />
+                            </Grid>
+                        </StackPanel>
+                        <StackPanel x:Name="EqPage" Visibility="Collapsed" />
+                        <StackPanel x:Name="DockPage" Spacing="12" Visibility="Collapsed">
+                            <StackPanel Style="{StaticResource DeviceCard}">
+                                <TextBlock Text="底座均衡器预设" Style="{StaticResource SectionTitle}" />
+                                <RadioButtons x:Name="DockSlot" MaxColumns="3" AutomationProperties.Name="底座位置" />
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="SlotSource" Style="{StaticResource Secondary}" VerticalAlignment="Center" />
+                                    <Button x:Name="ApplySlot" Grid.Column="1" Content="写入所选位置" Click="OnApplySlot" />
+                                </Grid>
+                            </StackPanel>
+                            <StackPanel Style="{StaticResource DeviceCard}">
+                                <Grid>
+                                    <TextBlock Text="底座灯光" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock x:Name="DockState" Style="{StaticResource Secondary}" HorizontalAlignment="Right" />
+                                </Grid>
+                                <StackPanel x:Name="LightControls" Spacing="12" Visibility="Collapsed">
+                                    <Grid>
+                                        <ComboBox x:Name="LightMode" Width="168" Header="灯效" SelectionChanged="OnLightModeChanged">
+                                            <x:String>关闭</x:String>
+                                            <x:String>常亮</x:String>
+                                            <x:String>呼吸</x:String>
+                                            <x:String>循环变色</x:String>
+                                            <x:String>繁星流彩</x:String>
+                                            <x:String>随波逐流</x:String>
+                                        </ComboBox>
+                                        <Button x:Name="ChooseColor" HorizontalAlignment="Right" VerticalAlignment="Bottom" AutomationProperties.Name="选择底座颜色">
+                                            <Button.Flyout>
+                                                <Flyout><ColorPicker x:Name="LightColor" IsAlphaEnabled="False" IsMoreButtonVisible="False" /></Flyout>
+                                            </Button.Flyout>
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Border x:Name="ColorSwatch" Width="20" Height="20" CornerRadius="4" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" />
+                                                <TextBlock x:Name="ColorHex" />
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+                                    <Grid ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Slider x:Name="Brightness" Header="亮度" Maximum="255" />
+                                        <Slider x:Name="Speed" Grid.Column="1" Header="速度" Minimum="1" Maximum="10" />
+                                    </Grid>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                                        <Button Content="恢复默认灯效" Click="OnDefaultLight" />
+                                        <Button x:Name="ApplyLight" Content="应用灯光" Style="{ThemeResource AccentButtonStyle}" Click="OnApplyLight" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </StackPanel>
+                        </StackPanel>
+                        <StackPanel x:Name="DevicePage" Spacing="12" Visibility="Collapsed">
+                            <StackPanel Style="{StaticResource DeviceCard}">
+                                <TextBlock Text="定时关机" Style="{StaticResource SectionTitle}" />
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="TimerChoice" HorizontalAlignment="Stretch" AutomationProperties.Name="定时关机" />
+                                    <Button x:Name="ApplyTimer" Grid.Column="1" Content="应用定时" Click="OnApplyTimer" />
+                                </Grid>
+                                <TextBlock x:Name="Remaining" Style="{StaticResource Secondary}" />
+                            </StackPanel>
+                            <StackPanel Style="{StaticResource DeviceCard}">
+                                <TextBlock Text="设备信息" Style="{StaticResource SectionTitle}" />
+                                <Grid ColumnSpacing="22" RowSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Column="1" Text="耳机" FontWeight="SemiBold" />
+                                    <TextBlock Grid.Column="2" x:Name="ReceiverLabel" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Row="1" Text="固件版本" Style="{StaticResource Secondary}" />
+                                    <TextBlock Grid.Row="1" Grid.Column="1" x:Name="HeadsetVersion" />
+                                    <TextBlock Grid.Row="1" Grid.Column="2" x:Name="ReceiverVersion" />
+                                    <TextBlock Grid.Row="2" Text="MAC 地址" Style="{StaticResource Secondary}" />
+                                    <TextBlock Grid.Row="2" Grid.Column="1" x:Name="HeadsetMac" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                    <TextBlock Grid.Row="2" Grid.Column="2" x:Name="ReceiverMac" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                    <TextBlock Grid.Row="3" Text="PDID / MID" Style="{StaticResource Secondary}" />
+                                    <TextBlock Grid.Row="3" Grid.Column="1" x:Name="HeadsetIds" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="3" Grid.Column="2" x:Name="ReceiverIds" TextWrapping="Wrap" />
+                                </Grid>
+                                <StackPanel Orientation="Horizontal" Spacing="8" Margin="-10,0,0,0" x:Name="SupportLinks">
+                                    <HyperlinkButton x:Name="ManualLink" Content="ZG4 使用手册" Click="OnOpenManual" />
+                                    <HyperlinkButton x:Name="HubLink" Content="打开 Z HUB 管理固件" Click="OnOpenHub" />
+                                </StackPanel>
+                            </StackPanel>
+                            <StackPanel Style="{StaticResource DeviceCard}">
+                                <TextBlock Text="重置与配对" Style="{StaticResource SectionTitle}" />
+                                <VariableSizedWrapGrid x:Name="ResetOptions" Orientation="Horizontal" ItemHeight="44" ItemWidth="142">
+                                    <Button Content="恢复默认设置" Click="OnRestoreDefaults" />
+                                    <Button Content="恢复出厂设置" Click="OnFactoryReset" />
+                                    <Button Content="解除配对" Click="OnUnbind" />
+                                </VariableSizedWrapGrid>
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+                </ContentControl>
+            </Grid>
+        </ScrollViewer>
+        <Border Grid.Row="4" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+            <TextBlock x:Name="StatusText" MaxWidth="890" Margin="28,10" Style="{StaticResource Secondary}" AutomationProperties.LiveSetting="Polite" />
+        </Border>
+    </Grid>
+</Window>

@@ -46,6 +46,14 @@ namespace BatteryMonitor.Services
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         public static extern void RapooCore_Refresh();
 
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        public static extern bool RapooCore_IsZg4(string deviceId);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode, ExactSpelling = true)]
+        internal static extern int RapooCore_Zg4Exchange(string deviceId, int operation, int command,
+            [In] byte[] parameters, int count, [Out] byte[] response, int capacity);
+
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
         public static extern void RapooCore_SetPinned(string deviceId);
 

@@ -1016,7 +1016,33 @@ namespace BatteryMonitor.Views
             }
 
             cardBorder.Child = rootGrid;
-            return cardBorder;
+            if (!NativeCore.RapooCore_IsZg4(dev.Id)) return cardBorder;
+
+            batPanel.Children.Add(new FontIcon
+            {
+                Glyph = "\uE76C",
+                FontSize = 11,
+                Margin = new Thickness(5, 0, 0, 0),
+                Foreground = subText.Foreground
+            });
+            var settingsButton = new Button
+            {
+                Content = cardBorder,
+                Background = new SolidColorBrush(Colors.Transparent),
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(0),
+                CornerRadius = cardBorder.CornerRadius,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(settingsButton, $"打开 {dev.ModelName} 设备设置");
+            ToolTipService.SetToolTip(settingsButton, "打开 ZG4 设备设置");
+            settingsButton.Click += (_, _) =>
+            {
+                HideFlyout();
+                App.ShowZg4Settings(dev);
+            };
+            return settingsButton;
         }
 
         // Progress bar fill colour: charging green, otherwise the personalised colour scheme

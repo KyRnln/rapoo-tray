@@ -381,6 +381,15 @@ RAPOO_API bool RapooCore_GetPrimaryDevice(DeviceStateExport* outState) {
     return true;
 }
 
+RAPOO_API bool RapooCore_IsZg4(const wchar_t* deviceId) {
+    return Device::IsZg4(deviceId);
+}
+
+RAPOO_API int RapooCore_Zg4Exchange(const wchar_t* deviceId, int operation, int command,
+    const uint8_t* parameters, int count, uint8_t* response, int capacity) {
+    return Device::Zg4Exchange(deviceId, operation, command, parameters, count, response, capacity);
+}
+
 RAPOO_API void RapooCore_Refresh() {
     BMLOG_INFO("CORE", "托管层请求强制刷新设备状态");
     Device::ForceRefresh();

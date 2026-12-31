@@ -60,6 +60,10 @@ State GetCurrentState();
 // Returns all discovered devices in user-sorted order
 std::vector<State> GetAllDevices();
 
+bool IsZg4(const WCHAR* deviceId);
+int Zg4Exchange(const WCHAR* deviceId, int operation, int command,
+    const uint8_t* parameters, int count, uint8_t* response, int capacity);
+
 // Get or set the pinned/top device ID for backwards compatibility
 std::wstring GetPinnedDeviceId();
 void SetPinnedDeviceId(const WCHAR* deviceId);

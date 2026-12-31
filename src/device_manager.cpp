@@ -14,6 +14,7 @@ extern "C" {
 #include <vector>
 #include <string>
 #include <map>
+#include <mutex>
 #include <cmath>
 
 #pragma comment(lib, "setupapi.lib")
@@ -1079,9 +1080,20 @@ static void ApplyVgnInfo(State& st, const VgnInfo& info) {
     st.angleTune = info.angleTune;
 }
 
-// 3654:5055 is shared with other brands. Check the product and the vendor
-// collection before sending either query; the two FF02 interfaces are unrelated.
+// Publish the discovered paths separately so UI queries never wait on HID I/O.
+using Zg4Paths = std::map<std::wstring, std::wstring, std::less<>>;
+static Zg4Paths g_zg4Paths;
+static std::mutex g_zg4PathsMutex;
+static std::mutex g_zg4IoMutex;
+static BYTE g_zg4Sequence = 0; // Shared by settings and polling under g_zg4IoMutex.
+
+// 3654:5055 is shared with other brands. Recheck the opened handle as well as
+// the discovery path; the two FF02 interfaces are unrelated.
 static bool IsZg4Receiver(HANDLE device) {
+    HIDD_ATTRIBUTES attributes = {};
+    attributes.Size = sizeof(attributes);
+    if (!HidD_GetAttributes(device, &attributes) || attributes.VendorID != 0x3654 ||
+        attributes.ProductID != 0x5055) return false;
     WCHAR product[128] = {};
     if (!HidD_GetProductString(device, product, sizeof(product)) ||
         _wcsicmp(product, L"ZhuAudio ZG4") != 0) return false;
@@ -1104,27 +1116,33 @@ static bool IsZg4Receiver(HANDLE device) {
     return matches;
 }
 
-static bool ReadZg4Report(HANDLE device, ZhuAudioZG4::Report& report, DWORD timeout) {
+static int ReadZg4Report(HANDLE device, ZhuAudioZG4::Report& report, DWORD timeout) {
+    using namespace ZhuAudioZG4;
     OVERLAPPED ov = {};
     ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!ov.hEvent) return false;
+    if (!ov.hEvent) return IoError;
+    int error = IoError;
     DWORD bytes = 0;
     BOOL ok = ReadFile(device, report.data(), report.size(), &bytes, &ov);
     if (!ok && GetLastError() == ERROR_IO_PENDING) {
-        if (WaitForSingleObject(ov.hEvent, timeout) == WAIT_OBJECT_0) {
+        HANDLE events[] = {ov.hEvent, g_hStopEvent};
+        DWORD wait = WaitForMultipleObjects(2, events, FALSE, timeout);
+        if (wait == WAIT_OBJECT_0) {
             ok = GetOverlappedResult(device, &ov, &bytes, FALSE);
         } else {
+            if (wait == WAIT_TIMEOUT) error = TimedOut;
+            if (wait == WAIT_OBJECT_0 + 1) error = Unavailable;
             CancelIoEx(device, &ov);
             GetOverlappedResult(device, &ov, &bytes, TRUE); // drain before releasing ov
         }
     }
     CloseHandle(ov.hEvent);
-    return ok && bytes == report.size();
+    if (!ok) return error;
+    return bytes == report.size() ? 0 : Incomplete;
 }
 
 static void QueryZg4(HANDLE device, State& st) {
     using namespace ZhuAudioZG4;
-    static BYTE sequence = 0; // single discovery worker, echoed in attribute replies
     const DWORD start = GetTickCount();
     constexpr DWORD budgetMs = 1200; // both replies together took ~400 ms on the ZG4
     auto exchange = [&](Report request, auto parse) {
@@ -1133,7 +1151,7 @@ static void QueryZg4(HANDLE device, State& st) {
         for (int i = 0; i < 8; ++i) {
             Report reply = {};
             DWORD elapsed = GetTickCount() - start;
-            if (elapsed >= budgetMs || !ReadZg4Report(device, reply, budgetMs - elapsed)) break;
+            if (elapsed >= budgetMs || ReadZg4Report(device, reply, budgetMs - elapsed) != 0) break;
             if (parse(reply)) return true;
         }
         return false;
@@ -1144,7 +1162,7 @@ static void QueryZg4(HANDLE device, State& st) {
     if (!exchange(StatusRequest, [&](const Report& r) { return ParseStatus(r, st.isConnected); }) ||
         !st.isConnected) return;
 
-    const BYTE seq = ++sequence;
+    const BYTE seq = ++g_zg4Sequence;
     st.hasBattery = exchange(BatteryRequest(seq), [&](const Report& r) {
         return ParseBattery(r, seq, st.battery, st.isCharging);
     });
@@ -1155,6 +1173,75 @@ static void QueryZg4(HANDLE device, State& st) {
         st.hasBattery = st.battery > 0;
         BMLOG_DEBUG("ZG4", "在线但未收到有效电量，缓存可用=%d", (int)st.hasBattery);
     }
+}
+
+bool IsZg4(const WCHAR* deviceId) {
+    if (!deviceId || !*deviceId) return false;
+    std::lock_guard<std::mutex> lock(g_zg4PathsMutex);
+    auto match = g_zg4Paths.find(deviceId);
+    return match != g_zg4Paths.end() && !match->second.empty();
+}
+
+static int ExchangeZg4Reports(HANDLE device, int operation, int command,
+    const uint8_t* parameters, int count, uint8_t* response, int capacity) {
+    using namespace ZhuAudioZG4;
+    const BYTE seq = operation == ReadProperty || operation == WriteDevice ? ++g_zg4Sequence : 0;
+    auto request = BuildRequest(operation, command, parameters, count, seq);
+    if (!request.size) return InvalidArgument;
+    constexpr DWORD budgetMs = 1200;
+    const DWORD start = GetTickCount();
+    for (int i = 0; i < request.size; ++i) {
+        if (WaitForSingleObject(g_hStopEvent, 0) != WAIT_TIMEOUT) return Unavailable;
+        auto& report = request.packets[i];
+        if (!HidD_SetOutputReport(device, report.data(), report.size())) return IoError;
+    }
+
+    Reply decoder(operation, command, seq, parameters, count);
+    for (;;) {
+        const DWORD elapsed = GetTickCount() - start;
+        if (elapsed >= budgetMs) return decoder.OnTimeout();
+        Report input = {};
+        int result = ReadZg4Report(device, input, budgetMs - elapsed);
+        if (result == TimedOut) return decoder.OnTimeout();
+        if (result < 0) return result;
+        result = decoder.Consume(input, response, capacity);
+        if (result != Pending) return result;
+    }
+}
+
+int Zg4Exchange(const WCHAR* deviceId, int operation, int command,
+    const uint8_t* parameters, int count, uint8_t* response, int capacity) {
+    using namespace ZhuAudioZG4;
+    if (!deviceId || !*deviceId || !ValidCommand(operation, command, parameters, count) ||
+        capacity < 0 || (capacity > 0 && !response) ||
+        ((operation == ReadProperty || operation == ReadReceiver) && capacity == 0)) return InvalidArgument;
+
+    std::lock_guard<std::mutex> transaction(g_zg4IoMutex);
+    std::wstring path;
+    {
+        std::lock_guard<std::mutex> lock(g_zg4PathsMutex);
+        auto match = g_zg4Paths.find(deviceId);
+        if (match == g_zg4Paths.end() || match->second.empty()) return Unavailable;
+        path = match->second;
+    }
+    if (!g_hStopEvent || WaitForSingleObject(g_hStopEvent, 0) != WAIT_TIMEOUT) return Unavailable;
+    HANDLE device = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+    if (device == INVALID_HANDLE_VALUE) return Unavailable;
+    int result = Unavailable;
+    if (IsZg4Receiver(device)) {
+        result = ExchangeZg4Reports(device, operation, command, parameters, count, response, capacity);
+        // Some receivers only report RGB on a query. Confirm by reading it once,
+        // without repeating an unacknowledged write.
+        if (operation == WriteReceiver && command == 0x0A && (result == TimedOut || result == Incomplete)) {
+            uint8_t rgb[6] = {};
+            int received = ExchangeZg4Reports(device, ReadReceiver, command, nullptr, 0, rgb, sizeof(rgb));
+            if (received < 0) result = received;
+            else result = received == count && std::memcmp(rgb, parameters, count) == 0 ? 0 : Incomplete;
+        }
+    }
+    CloseHandle(device);
+    return result;
 }
 
 // Query Xiberia / Actions (VID_36F9) wireless headset status & battery on UsagePage 0xFF90 (Report ID 0x55)
@@ -1439,6 +1526,7 @@ static std::wstring VgnModelKey(const State& device) {
 
 static std::vector<State> DiscoverExternalBatteryDevices() {
     std::map<std::wstring, State> extMap;
+    Zg4Paths zg4Paths;
     BMLOG_TRACE("DEVICE", "开始枚举外部电池设备");
 
     // 1. Scan Windows PnP device nodes for any peripheral reporting PKEY_Win_BatteryPercent
@@ -1535,13 +1623,18 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                                                   (PBYTE)&container, sizeof(container), nullptr, 0)) {
                         key = L"EXT_" + GuidToString(container);
                     }
-                    if (!extMap.count(key)) {
+                    std::lock_guard<std::mutex> transaction(g_zg4IoMutex);
+                    if (g_hStopEvent && WaitForSingleObject(g_hStopEvent, 0) == WAIT_TIMEOUT) {
                         HANDLE device = CreateFileW(pDetail->DevicePath, GENERIC_READ | GENERIC_WRITE,
                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
                         if (device != INVALID_HANDLE_VALUE) {
                             if (IsZg4Receiver(device)) {
                                 State st = {};
-                                StringCchCopyW(st.id, ARRAYSIZE(st.id), key.c_str());
+                                if (SUCCEEDED(StringCchCopyW(st.id, ARRAYSIZE(st.id), key.c_str()))) {
+                                    auto [it, added] = zg4Paths.emplace(key, pDetail->DevicePath);
+                                    // Refuse ambiguous IDs rather than selecting the first receiver.
+                                    if (!added && it->second != pDetail->DevicePath) it->second.clear();
+                                }
                                 StringCchCopyW(st.modelName, ARRAYSIZE(st.modelName), L"竹林鸟 烛龙 ZG4");
                                 InferBrandAndCategory(st.modelName, lowerPath, st);
                                 StringCchCopyW(st.connType, ARRAYSIZE(st.connType), L"2.4G 无线");
@@ -1936,6 +2029,13 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
         SetupDiDestroyDeviceInfoList(hHidInfo);
     }
 
+    {
+        std::lock_guard<std::mutex> transaction(g_zg4IoMutex);
+        std::lock_guard<std::mutex> lock(g_zg4PathsMutex);
+        if (g_hStopEvent && WaitForSingleObject(g_hStopEvent, 0) == WAIT_TIMEOUT) {
+            g_zg4Paths.swap(zg4Paths);
+        }
+    }
     for (auto entry = g_vgnLastQueryTick.begin(); entry != g_vgnLastQueryTick.end();) {
         if (extMap.find(entry->first) == extMap.end()) entry = g_vgnLastQueryTick.erase(entry);
         else ++entry;
@@ -2588,7 +2688,12 @@ void Stop() {
         CloseHandle(g_hWorkerThread);
         g_hWorkerThread = NULL;
     }
-    if (g_hStopEvent) { CloseHandle(g_hStopEvent); g_hStopEvent = NULL; }
+    {
+        std::lock_guard<std::mutex> transaction(g_zg4IoMutex);
+        std::lock_guard<std::mutex> lock(g_zg4PathsMutex);
+        g_zg4Paths.clear();
+        if (g_hStopEvent) { CloseHandle(g_hStopEvent); g_hStopEvent = NULL; }
+    }
     if (g_hDevChangeEvent) { CloseHandle(g_hDevChangeEvent); g_hDevChangeEvent = NULL; }
     if (g_hForceRefreshEvent) { CloseHandle(g_hForceRefreshEvent); g_hForceRefreshEvent = NULL; }
     BMLOG_INFO("DEVICE", "Device::Stop 完成");
