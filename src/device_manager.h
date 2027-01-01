@@ -30,7 +30,7 @@ struct State {
     bool hasExtraInfo = false;
     int dpiStage = 0;                 // 0-based index of the active DPI stage
     int lodTenthsMm = 0;              // Lift-off distance in 0.1 mm
-    int sleepMinutes = 0;
+    int sleepSeconds = 0;
     int debounceMs = 0;
     bool motionSync = false;
     bool angleEnabled = false;              // Angle snapping (EEPROM addr 175)
@@ -63,6 +63,8 @@ std::vector<State> GetAllDevices();
 bool IsZg4(const WCHAR* deviceId);
 int Zg4Exchange(const WCHAR* deviceId, int operation, int command,
     const uint8_t* parameters, int count, uint8_t* response, int capacity);
+bool IsF2TurboPlus(const WCHAR* deviceId);
+int F2Exchange(const WCHAR* deviceId, int command, int address, uint8_t* data, int count);
 
 // Get or set the pinned/top device ID for backwards compatibility
 std::wstring GetPinnedDeviceId();

@@ -39,7 +39,7 @@ static void LogStateSnapshot(const char* where, const Device::State& st) {
     BmLog::Log(BmLog::Level::Info, "STATE",
         "%s | id=%ls model=%ls brand=%ls category=%ls conn=%ls connected=%d wired=%d charging=%d "
         "hasBattery=%d battery=%d hasDpi=%d dpiLevel=%d dpiX=%d dpiY=%d hasPolling=%d pollingHz=%d "
-        "pinned=%d hasExtra=%d dpiStage=%d lodTenths=%d sleepMin=%d debounceMs=%d motionSync=%d "
+        "pinned=%d hasExtra=%d dpiStage=%d lodTenths=%d sleepSeconds=%d debounceMs=%d motionSync=%d "
         "angleEnabled=%d angleTuneValid=%d angleTune=%d",
         where ? where : "-",
         st.id, st.modelName, st.brandName, st.category, st.connType,
@@ -47,7 +47,7 @@ static void LogStateSnapshot(const char* where, const Device::State& st) {
         (int)st.hasBattery, (int)st.battery,
         (int)st.hasDpi, (int)st.dpiLevel, (int)st.dpiX, (int)st.dpiY,
         (int)st.hasPolling, (int)st.pollingHz, (int)st.isPinned, (int)st.hasExtraInfo,
-        (int)st.dpiStage, (int)st.lodTenthsMm, (int)st.sleepMinutes, (int)st.debounceMs,
+        (int)st.dpiStage, (int)st.lodTenthsMm, (int)st.sleepSeconds, (int)st.debounceMs,
         (int)st.motionSync, (int)st.angleEnabled, (int)st.angleTuneValid, (int)st.angleTune);
 }
 
@@ -75,7 +75,7 @@ static void CopyStateToExport(const Device::State& in, DeviceStateExport* out) {
     out->hasExtraInfo = in.hasExtraInfo;
     out->dpiStage = in.dpiStage;
     out->lodTenthsMm = in.lodTenthsMm;
-    out->sleepMinutes = in.sleepMinutes;
+    out->sleepMinutes = in.sleepSeconds / 60;
     out->debounceMs = in.debounceMs;
     out->motionSync = in.motionSync;
     out->angleEnabled = in.angleEnabled;
@@ -86,7 +86,9 @@ static void CopyStateToExport(const Device::State& in, DeviceStateExport* out) {
 static void UpdateTrayTooltipInternal(const Device::State& state) {
     if (!g_hCoreWnd) return;
     WCHAR tip[128] = {0};
-    if (!state.isConnected) {
+    if (!state.isConnected && state.hasBattery && Device::IsF2TurboPlus(state.id)) {
+        StringCchPrintfW(tip, ARRAYSIZE(tip), L"%ls · 鼠标离线\n最近电量 %d%%", state.modelName, state.battery);
+    } else if (!state.isConnected) {
         StringCchPrintfW(tip, ARRAYSIZE(tip), L"Rapoo 外设电量监控\n状态: 设备未连接");
     } else {
         StringCchPrintfW(tip, ARRAYSIZE(tip), L"%s (%s)\n电量: %d%%%s",
@@ -362,6 +364,10 @@ RAPOO_API int RapooCore_GetDeviceCount() {
 }
 
 RAPOO_API bool RapooCore_GetDevice(int index, DeviceStateExport* outState) {
+    return RapooCore_GetDeviceWithSleepSeconds(index, outState, nullptr);
+}
+
+RAPOO_API bool RapooCore_GetDeviceWithSleepSeconds(int index, DeviceStateExport* outState, int* sleepSeconds) {
     std::vector<Device::State> devs = Device::GetAllDevices();
     if (index < 0 || index >= (int)devs.size()) {
         BMLOG_WARN("CORE", "RapooCore_GetDevice 越界 index=%d 设备总数=%d", index, (int)devs.size());
@@ -371,6 +377,7 @@ RAPOO_API bool RapooCore_GetDevice(int index, DeviceStateExport* outState) {
     ::snprintf(what, sizeof(what), "RapooCore_GetDevice[%d]", index);
     LogStateSnapshot(what, devs[index]);
     CopyStateToExport(devs[index], outState);
+    if (sleepSeconds) *sleepSeconds = devs[index].sleepSeconds;
     return true;
 }
 
@@ -388,6 +395,15 @@ RAPOO_API bool RapooCore_IsZg4(const wchar_t* deviceId) {
 RAPOO_API int RapooCore_Zg4Exchange(const wchar_t* deviceId, int operation, int command,
     const uint8_t* parameters, int count, uint8_t* response, int capacity) {
     return Device::Zg4Exchange(deviceId, operation, command, parameters, count, response, capacity);
+}
+
+RAPOO_API bool RapooCore_IsF2TurboPlus(const wchar_t* deviceId) {
+    return Device::IsF2TurboPlus(deviceId);
+}
+
+RAPOO_API int RapooCore_F2Exchange(const wchar_t* deviceId, int command, int address,
+    uint8_t* data, int count) {
+    return Device::F2Exchange(deviceId, command, address, data, count);
 }
 
 RAPOO_API void RapooCore_Refresh() {

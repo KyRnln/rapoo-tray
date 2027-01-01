@@ -1,0 +1,194 @@
+<Window
+    x:Class="BatteryMonitor.Views.F2SettingsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="蜻蜓 F2 TURBO+ 设备设置">
+    <Grid x:Name="Root" Background="Transparent" MaxWidth="930">
+        <Grid.Resources>
+            <Style x:Key="Card" TargetType="StackPanel">
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="Padding" Value="18,14" />
+                <Setter Property="Spacing" Value="12" />
+            </Style>
+            <Style x:Key="Heading" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="16" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+            <Style x:Key="Secondary" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+            <Style x:Key="Choice" TargetType="ComboBox" BasedOn="{StaticResource DefaultComboBoxStyle}">
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="PlaceholderText" Value="暂不可用" />
+                <Setter Property="MinWidth" Value="0" />
+            </Style>
+        </Grid.Resources>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="4" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <Grid Margin="28,16,28,8" ColumnSpacing="16">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Image x:Name="MouseImage" Width="68" Height="68" Stretch="Uniform" AutomationProperties.AccessibilityView="Raw" />
+            <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                <TextBlock x:Name="DeviceName" Style="{ThemeResource SubtitleTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="Connection" Style="{StaticResource Secondary}" />
+            </StackPanel>
+            <Button x:Name="RefreshButton" Grid.Column="2" Click="OnRefresh" ToolTipService.ToolTip="重新读取设备，放弃尚未应用的更改">
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                    <TextBlock Text="刷新" />
+                </StackPanel>
+            </Button>
+        </Grid>
+        <SelectorBar x:Name="Tabs" Grid.Row="1" Margin="22,0">
+            <SelectorBar.Items>
+                <SelectorBarItem Text="性能" />
+                <SelectorBarItem Text="按键" />
+                <SelectorBarItem Text="设备" />
+            </SelectorBar.Items>
+        </SelectorBar>
+        <Grid Grid.Row="2">
+            <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+            <ProgressBar x:Name="Progress" Visibility="Collapsed" />
+        </Grid>
+        <ScrollViewer Grid.Row="3" x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto" HorizontalContentAlignment="Stretch">
+            <Grid Margin="26,16" MinWidth="620">
+                <TextBlock x:Name="Unavailable" Style="{StaticResource Secondary}" HorizontalAlignment="Center" Margin="0,48,0,0" />
+                <ContentControl x:Name="Editor" HorizontalContentAlignment="Stretch" Visibility="Collapsed">
+                    <Grid>
+                        <StackPanel x:Name="PerformancePage" Spacing="12">
+                            <StackPanel Style="{StaticResource Card}">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="DPI 灵敏度" Style="{StaticResource Heading}" />
+                                    <ComboBox x:Name="StageCount" Grid.Column="1" AutomationProperties.Name="DPI 档位数量" />
+                                    <ComboBox x:Name="CurrentStage" Grid.Column="2" AutomationProperties.Name="当前 DPI 档位" />
+                                </Grid>
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <NumberBox x:Name="DpiX" Header="X 轴 DPI" Minimum="1" Maximum="50000" MinWidth="0" SpinButtonPlacementMode="Compact" />
+                                    <NumberBox x:Name="DpiY" Grid.Column="1" Header="Y 轴 DPI" Minimum="1" Maximum="50000" MinWidth="0" SpinButtonPlacementMode="Compact" />
+                                    <CheckBox Grid.Column="2" x:Name="LinkAxes" Content="同步 X / Y" VerticalAlignment="Bottom" MinWidth="0" />
+                                    <Button Grid.Column="3" x:Name="ChooseColor" VerticalAlignment="Bottom" AutomationProperties.Name="选择档位颜色">
+                                        <Button.Flyout>
+                                            <Flyout><ColorPicker x:Name="StageColor" IsAlphaEnabled="False" IsMoreButtonVisible="False" /></Flyout>
+                                        </Button.Flyout>
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <Border x:Name="Swatch" Width="19" Height="19" CornerRadius="4" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" />
+                                            <TextBlock x:Name="ColorValue" />
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                                <StackPanel x:Name="Presets" Orientation="Horizontal" Spacing="8" />
+                            </StackPanel>
+                            <StackPanel Style="{StaticResource Card}">
+                                <TextBlock Text="响应与跟踪" Style="{StaticResource Heading}" />
+                                <Grid ColumnSpacing="14" RowSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <ComboBox x:Name="Polling" Header="回报率" Style="{StaticResource Choice}" />
+                                    <ComboBox x:Name="Lod" Header="抬升高度 (LOD)" Grid.Column="1" Style="{StaticResource Choice}" />
+                                    <ComboBox x:Name="Sleep" Header="休眠时间" Grid.Column="2" Style="{StaticResource Choice}" />
+                                    <ComboBox x:Name="Debounce" Header="按键消抖" Grid.Row="1" Style="{StaticResource Choice}" />
+                                    <NumberBox x:Name="WheelDebounce" Header="滚轮消抖 (ms)" Grid.Row="1" Grid.Column="1" Minimum="10" Maximum="100" SpinButtonPlacementMode="Compact" MinWidth="0" />
+                                    <ComboBox x:Name="SensorMode" Header="传感器模式" Grid.Row="1" Grid.Column="2" Style="{StaticResource Choice}" />
+                                </Grid>
+                                <Grid ColumnSpacing="14" RowSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <ToggleSwitch x:Name="MotionSync" Header="Motion Sync" OffContent="关闭" OnContent="开启" />
+                                    <ToggleSwitch x:Name="AngleSnap" Header="直线修正" Grid.Column="1" OffContent="关闭" OnContent="开启" />
+                                    <ToggleSwitch x:Name="RippleControl" Header="波纹控制" Grid.Column="2" OffContent="关闭" OnContent="开启" />
+                                    <ToggleSwitch x:Name="Fps20K" Header="20K 传感器帧率" Grid.Row="1" OffContent="关闭" OnContent="开启" />
+                                    <ToggleSwitch x:Name="AngleEnabled" Header="角度微调" Grid.Row="1" Grid.Column="1" OffContent="关闭" OnContent="开启" />
+                                    <NumberBox x:Name="AngleDegrees" Header="角度 (°)" Grid.Row="1" Grid.Column="2" Minimum="-30" Maximum="30" SpinButtonPlacementMode="Compact" MinWidth="0" />
+                                </Grid>
+                            </StackPanel>
+                        </StackPanel>
+                        <StackPanel x:Name="BindingsPage" Visibility="Collapsed" Style="{StaticResource Card}" />
+                        <StackPanel x:Name="DevicePage" Spacing="12" Visibility="Collapsed">
+                            <StackPanel Style="{StaticResource Card}">
+                                <TextBlock Text="设备信息" Style="{StaticResource Heading}" />
+                                <TextBlock x:Name="Identity" TextWrapping="Wrap" />
+                                <TextBlock x:Name="Versions" Style="{StaticResource Secondary}" IsTextSelectionEnabled="True" />
+                                <HyperlinkButton Content="F2 使用手册" NavigateUri="https://cdn.vgnclub.com/guide/vgn-dragonflyF2Master.pdf" Margin="-11,0,0,0" />
+                            </StackPanel>
+                            <StackPanel Style="{StaticResource Card}">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="Profile" Header="板载配置" Style="{StaticResource Choice}" />
+                                    <Button x:Name="ApplyProfile" Content="切换配置" Grid.Column="1" VerticalAlignment="Bottom" Click="OnApplyProfile" />
+                                </Grid>
+                                <Grid x:Name="RadioRow" ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="Radio" Header="无线射频策略" Style="{StaticResource Choice}">
+                                        <x:String>智能调节</x:String>
+                                        <x:String>满格射频</x:String>
+                                    </ComboBox>
+                                    <Button x:Name="ApplyRadio" Content="应用策略" Grid.Column="1" VerticalAlignment="Bottom" Click="OnApplyRadio" />
+                                </Grid>
+                            </StackPanel>
+                            <StackPanel Style="{StaticResource Card}" Orientation="Horizontal">
+                                <Button x:Name="ResetButton" Content="恢复默认设置" Click="OnRestoreDefaults" />
+                                <Button x:Name="PairButton" Content="配对接收器" Click="OnPair" Visibility="Collapsed" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+                </ContentControl>
+            </Grid>
+        </ScrollViewer>
+        <Border Grid.Row="4" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+            <Grid Margin="28,10" ColumnSpacing="14" MinHeight="32">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="StatusText" VerticalAlignment="Center" Style="{StaticResource Secondary}" AutomationProperties.LiveSetting="Polite" />
+                <Button x:Name="ApplyPerformance" Grid.Column="1" Content="应用性能设置" Style="{ThemeResource AccentButtonStyle}" Click="OnApplyPerformance" />
+                <Button x:Name="ApplyBindings" Grid.Column="1" Content="应用按键设置" Visibility="Collapsed" Style="{ThemeResource AccentButtonStyle}" Click="OnApplyBindings" />
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

@@ -20,6 +20,8 @@ namespace BatteryMonitor
         private static FlyoutWindow? s_flyoutWindow;
         private static SettingsWindow? s_settingsWindow;
         private static readonly Dictionary<string, Zg4SettingsWindow> Zg4Windows = new(StringComparer.OrdinalIgnoreCase);
+        // The native device list merges the F2 cable and dongle into a single card.
+        private static F2SettingsWindow? s_f2Window;
 
         // GC roots for unmanaged callbacks
         private static NativeCore.CoreStateChangeCallback? s_onStateChange;
@@ -109,13 +111,14 @@ namespace BatteryMonitor
             {
                 AppLog.Trace("APP", "UI 线程执行 FlyoutWindow.RefreshState");
                 s_flyoutWindow?.RefreshState();
-                if (Zg4Windows.Count > 0)
+                if (Zg4Windows.Count > 0 || s_f2Window != null)
                 {
                     var devices = NativeCore.GetAllDevices();
                     foreach (var (id, window) in Zg4Windows)
                     {
                         window.UpdateDevice(devices.Find(d => string.Equals(d.Id, id, StringComparison.OrdinalIgnoreCase)));
                     }
+                    s_f2Window?.UpdateDevice(devices.Find(d => NativeCore.RapooCore_IsF2TurboPlus(d.Id)));
                 }
             });
         }
@@ -152,6 +155,22 @@ namespace BatteryMonitor
                 presenter.Restore();
             }
             window.Activate();
+        }
+
+        internal static void ShowF2Settings(DeviceModel device)
+        {
+            if (s_f2Window == null)
+            {
+                s_f2Window = new F2SettingsWindow(device);
+                s_f2Window.Closed += (_, _) => s_f2Window = null;
+            }
+            else
+            {
+                s_f2Window.UpdateDevice(device);
+                if (s_f2Window.AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
+                    presenter.Restore();
+            }
+            s_f2Window.Activate();
         }
 
         public static void ShowSettingsWindow()

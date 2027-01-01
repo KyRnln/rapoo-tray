@@ -885,7 +885,11 @@ static void UpdateDeviceTip(int index, RECT cell, const Device::State& device) {
     if (IsRectEmpty(&cell)) return;
     WCHAR label[96];
     StringCchCopyW(label, ARRAYSIZE(label), device.modelName[0] ? device.modelName : L"无线设备");
-    if (!device.isConnected) StringCchCatW(label, ARRAYSIZE(label), L" · 未连接");
+    if (!device.isConnected && device.hasBattery && Device::IsF2TurboPlus(device.id)) {
+        WCHAR cached[32];
+        StringCchPrintfW(cached, ARRAYSIZE(cached), L" · 鼠标离线，最近电量 %d%%", device.battery);
+        StringCchCatW(label, ARRAYSIZE(label), cached);
+    } else if (!device.isConnected) StringCchCatW(label, ARRAYSIZE(label), L" · 未连接");
     else if (device.hasBattery) {
         WCHAR value[24];
         StringCchPrintfW(value, ARRAYSIZE(value), L" · %d%%", (int)device.battery);
@@ -1018,7 +1022,8 @@ static void RepaintBar() {
             RECT cell{pillW * index / displayCount, 0, pillW * (index + 1) / displayCount, pillH};
             UpdateDeviceTip(index, cell, device);
             const bool charging = device.isConnected && device.isCharging;
-            const bool known = device.isConnected && device.hasBattery;
+            // Keep the last reading dimmed while the F2 sleeps on its receiver.
+            const bool known = device.hasBattery && (device.isConnected || Device::IsF2TurboPlus(device.id));
             const int battery = std::clamp<int>(device.battery, 0, 100);
             auto valueColor = foreground(s_barColorMode);
             auto iconColor = foreground(s_iconColorMode);

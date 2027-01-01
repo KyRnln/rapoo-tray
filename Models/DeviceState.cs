@@ -99,7 +99,8 @@ namespace BatteryMonitor.Models
         public bool HasExtraInfo { get; set; } = false;
         public int DpiStage { get; set; } = 0;
         public int LodTenthsMm { get; set; } = 0;
-        public int SleepMinutes { get; set; } = 0;
+        public int SleepSeconds { get; set; }
+        public int SleepMinutes { get => SleepSeconds / 60; set => SleepSeconds = value * 60; }
         public int DebounceMs { get; set; } = 0;
         public bool MotionSync { get; set; } = false;
         public bool AngleEnabled { get; set; } = false;

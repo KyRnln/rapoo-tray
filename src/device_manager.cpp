@@ -1,6 +1,7 @@
 #include "device_manager.h"
 #include "zhuaudio_zg4.h"
 #include "vgn_battery.h"
+#include "vgn_f2.h"
 #include <ctime>
 extern "C" {
 #include <hidsdi.h>
@@ -674,8 +675,24 @@ struct VgnIfaceInfo {
     USHORT outLen = 0;
     // Battery lives on the UsagePage 0xFF02 collection, which carries 17-byte in/out reports.
     bool isBatteryIface = false;
+    bool isF2TurboPlus = false;
 };
 static std::map<std::wstring, VgnIfaceInfo> g_vgnIfaceCache;
+
+// The flyout only consults the last discovery snapshot. Never wait for HID on the UI thread.
+using F2Paths = std::map<std::wstring, std::wstring, std::less<>>;
+static F2Paths g_f2Paths;
+static std::mutex g_f2PathsMutex;
+static std::mutex g_vgnIoMutex;
+
+static bool IsF2Interface(HANDLE device, const HIDP_CAPS& caps, const WCHAR* product) {
+    HIDD_ATTRIBUTES attributes = {};
+    attributes.Size = sizeof(attributes);
+    return caps.UsagePage == 0xFF02 && caps.Usage == 2 &&
+           caps.InputReportByteLength == 17 && caps.OutputReportByteLength == 17 &&
+           _wcsicmp(product, L"Dragonfly F2 Turbo+") == 0 &&
+           HidD_GetAttributes(device, &attributes) && VgnF2::IsModel(attributes.VendorID, attributes.ProductID);
+}
 
 // Battery refresh throttle for VGN. The official client refreshes the battery every 5 seconds;
 // that is too aggressive for a tray app that runs 24/7, so use 60 seconds. The cached value is
@@ -692,6 +709,7 @@ static const DWORD VGN_QUERY_INTERVAL_MS = 60000;
 static void ResetVgnQueryThrottle() {
     g_vgnLastQueryTick.clear();
     g_vgnInfoTick.clear();
+    g_vgnIfaceCache.clear();
 }
 
 // VGN battery protocol, confirmed against the official V HUB driver (app.asar ->
@@ -762,10 +780,14 @@ static void VgnBuildFrame(BYTE* req, BYTE cmd, BYTE addrHi, BYTE addrLo, BYTE le
 // Send one prebuilt frame and wait for the echo of \`cmd\`. Unrelated broadcasts are skipped until
 // the echo shows up; the read is always armed before the write.
 static bool VgnExchange(HANDLE hDev, const BYTE* req, BYTE cmd, DWORD budgetMs, BYTE* outResp,
-                         bool resend = true) {
+                         bool resend = true, bool checkF2Reply = false) {
+    // Shortcut and macro records can contain user-entered keystrokes.
+    const int address = (req[3] << 8) | req[4];
+    const bool hidePayload = (cmd == VgnF2::ReadFlash || cmd == VgnF2::WriteFlash) &&
+                             address >= 256 && address < 3072;
     BMLOG_TRACE("VGN", "VGN 交换开始 cmd=0x%02X 预算=%lums 允许重发=%d 请求=%s",
         (unsigned)cmd, (unsigned long)budgetMs, (int)resend,
-        BmLog::HexString(req, VGN_REPORT_LEN).c_str());
+        hidePayload ? "[key data]" : BmLog::HexString(req, VGN_REPORT_LEN).c_str());
 
     HANDLE hReadEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
     HANDLE hWriteEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -793,6 +815,7 @@ static bool VgnExchange(HANDLE hDev, const BYTE* req, BYTE cmd, DWORD budgetMs, 
     DWORD got = 0;
 
     while (!result && (GetTickCount() - start) < budgetMs) {
+        if (g_hStopEvent && WaitForSingleObject(g_hStopEvent, 0) != WAIT_TIMEOUT) break;
         DWORD now = GetTickCount();
 
         if (!readArmed) {
@@ -822,7 +845,8 @@ static bool VgnExchange(HANDLE hDev, const BYTE* req, BYTE cmd, DWORD budgetMs, 
                 if (WaitForSingleObject(hWriteEvent, 200) == WAIT_OBJECT_0) {
                     writeOk = GetOverlappedResult(hDev, &ovWrite, &written, FALSE);
                 } else {
-                    CancelIo(hDev);
+                    CancelIoEx(hDev, &ovWrite);
+                    GetOverlappedResult(hDev, &ovWrite, &written, TRUE);
                     writeOk = FALSE;
                 }
             }
@@ -847,13 +871,14 @@ static bool VgnExchange(HANDLE hDev, const BYTE* req, BYTE cmd, DWORD budgetMs, 
         if (resp[0] != VGN_REPORT_ID || resp[1] != cmd || !VgnChecksumValid(resp)) {
             continue;
         }
+        if (checkF2Reply && !VgnF2::Matches(req, resp)) continue;
 
         memcpy(outResp, resp, VGN_REPORT_LEN);
         result = true;
     }
 
     if (readArmed) {
-        CancelIo(hDev);
+        CancelIoEx(hDev, &ovRead);
         DWORD dummy = 0;
         GetOverlappedResult(hDev, &ovRead, &dummy, TRUE); // wait for the abort before closing the event
     }
@@ -862,7 +887,7 @@ static bool VgnExchange(HANDLE hDev, const BYTE* req, BYTE cmd, DWORD budgetMs, 
     CloseHandle(hWriteEvent);
     if (result) {
         BMLOG_TRACE("VGN", "VGN 交换成功 cmd=0x%02X 响应=%s",
-            (unsigned)cmd, BmLog::HexString(outResp, VGN_REPORT_LEN).c_str());
+            (unsigned)cmd, hidePayload ? "[key data]" : BmLog::HexString(outResp, VGN_REPORT_LEN).c_str());
     } else {
         BMLOG_WARN("VGN", "VGN 交换超时/失败 cmd=0x%02X 预算=%lums（设备可能休眠或被官方驱动抢占）",
             (unsigned)cmd, (unsigned long)budgetMs);
@@ -870,8 +895,60 @@ static bool VgnExchange(HANDLE hDev, const BYTE* req, BYTE cmd, DWORD budgetMs, 
     return result;
 }
 
+bool IsF2TurboPlus(const WCHAR* deviceId) {
+    if (!deviceId || !*deviceId) return false;
+    std::lock_guard<std::mutex> lock(g_f2PathsMutex);
+    auto found = g_f2Paths.find(deviceId);
+    return found != g_f2Paths.end() && !found->second.empty();
+}
+
+int F2Exchange(const WCHAR* deviceId, int command, int address, uint8_t* data, int count) {
+    if (!deviceId || !*deviceId || !data) return -4;
+    std::lock_guard<std::mutex> transaction(g_vgnIoMutex);
+    std::wstring path;
+    {
+        std::lock_guard<std::mutex> lock(g_f2PathsMutex);
+        auto found = g_f2Paths.find(deviceId);
+        if (found == g_f2Paths.end() || found->second.empty()) return -1;
+        path = found->second;
+    }
+    if (!g_hStopEvent || WaitForSingleObject(g_hStopEvent, 0) != WAIT_TIMEOUT) return -1;
+    const bool wired = path.find(L"pid_1036") != std::wstring::npos;
+    if (!VgnF2::ValidRequest(command, address, data, count, wired)) return -4;
+
+    HANDLE device = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+    if (device == INVALID_HANDLE_VALUE) return -1;
+    // Validate the actual handle again. A cached interface path can be recycled after hot-plug.
+    WCHAR product[64] = {};
+    PHIDP_PREPARSED_DATA descriptor = nullptr;
+    HIDP_CAPS caps = {};
+    bool matches = HidD_GetProductString(device, product, sizeof(product)) &&
+        HidD_GetPreparsedData(device, &descriptor) && HidP_GetCaps(descriptor, &caps) == HIDP_STATUS_SUCCESS;
+    if (descriptor) HidD_FreePreparsedData(descriptor);
+    size_t length = wcslen(product);
+    while (length && iswblank(product[length - 1])) product[--length] = L'\0';
+    if (!matches || !IsF2Interface(device, caps, product)) {
+        CloseHandle(device);
+        return -1;
+    }
+
+    BYTE request[VGN_REPORT_LEN], reply[VGN_REPORT_LEN];
+    // JmServe declares two pairing bytes and places the receiver family (118) after them.
+    const int declaredSize = command == VgnF2::BeginPairing ? 2 : count;
+    VgnBuildFrame(request, command, address >> 8, address & 255, declaredSize,
+                  command == VgnF2::ReadFlash ? nullptr : data, count);
+    const DWORD timeout = command == VgnF2::RestoreDefaults ? 1500 : 550;
+    bool ok = VgnExchange(device, request, command, timeout, reply, false, true);
+    CloseHandle(device);
+    if (!ok) return -2;
+    if (reply[2] != 0) return -3;
+    memcpy(data, reply + 6, 10);
+    return 0;
+}
+
 static bool QueryVgnDeviceBattery(HANDLE hDev, const std::wstring& key, const std::wstring& modelKey,
-                                  bool& outOnline, int& outBat, bool& outCharging) {
+                                  bool f2Receiver, bool& outOnline, int& outBat, bool& outCharging) {
     outOnline = false;
     outBat = 0;
     outCharging = false;
@@ -888,6 +965,9 @@ static bool QueryVgnDeviceBattery(HANDLE hDev, const std::wstring& key, const st
     VgnBuildFrame(req, VGN_CMD_ONLINE, 0, 0, 0, NULL, 0);
     if (!VgnExchange(hDev, req, VGN_CMD_ONLINE, 600, frame)) {
         BMLOG_WARN("VGN", "VGN ONLINE(0x03) 未应答 设备=%ls", key.c_str());
+    } else if (f2Receiver && frame[2] == 0 && frame[5] == 1 && frame[6] == 0) {
+        // The receiver remains available for pairing while the mouse is off.
+        return true;
     }
 
     BYTE driverOnline = 1;
@@ -948,7 +1028,7 @@ struct VgnInfo {
     int dpiX = 0;
     int dpiY = 0;
     int lodTenthsMm = 0;
-    int sleepMinutes = 0;
+    int sleepSeconds = 0;
     int debounceMs = 0;
     bool motionSync = false;
     bool angleEnabled = false;              // EEPROM addr 175, Angle
@@ -961,11 +1041,12 @@ static std::map<std::wstring, VgnInfo> g_vgnInfoCache;
 // EEPROM telemetry only changes when the user reconfigures the mouse, so read it rarely.
 static const DWORD VGN_INFO_INTERVAL_MS = 600000;
 
-static bool VgnReadFlashBlock(HANDLE hDev, int addr, BYTE* out10) {
+static bool VgnReadFlashBlock(HANDLE hDev, int addr, BYTE* out10, bool checkF2Reply) {
     BYTE req[VGN_REPORT_LEN];
     BYTE frame[VGN_REPORT_LEN];
     VgnBuildFrame(req, VGN_CMD_READ_FLASH, (BYTE)((addr >> 8) & 0xFF), (BYTE)(addr & 0xFF), 10, NULL, 0);
-    if (!VgnExchange(hDev, req, VGN_CMD_READ_FLASH, 1500, frame, false)) {
+    if (!VgnExchange(hDev, req, VGN_CMD_READ_FLASH, 1500, frame, false, checkF2Reply) ||
+        (checkF2Reply && frame[2] != 0)) {
         BMLOG_DEBUG("VGN", "VGN EEPROM 读取失败 addr=%d", addr);
         return false;
     }
@@ -983,20 +1064,21 @@ static int VgnDpiFromRaw(int raw, int ex) {
     return v;
 }
 
-static bool QueryVgnDeviceInfo(HANDLE hDev, VgnInfo& out) {
+static bool QueryVgnDeviceInfo(HANDLE hDev, VgnInfo& out, bool isF2TurboPlus) {
     BYTE b0[10] = {0}, b10[10] = {0}, b160[10] = {0}, b170[10] = {0}, b189[10] = {0};
-    if (!VgnReadFlashBlock(hDev, 0, b0)) return false;
-    if (!VgnReadFlashBlock(hDev, 10, b10)) return false;
-    if (!VgnReadFlashBlock(hDev, 160, b160)) return false;
-    if (!VgnReadFlashBlock(hDev, 170, b170)) return false;
+    auto readBlock = [&](int address, BYTE* data) {
+        return VgnReadFlashBlock(hDev, address, data, isF2TurboPlus);
+    };
+    if (!readBlock(0, b0) || !readBlock(10, b10) || !readBlock(160, b160) || !readBlock(170, b170))
+        return false;
     // Angle fine-tune lives at 189/191. Treat this block as optional so a transient failure does
     // not hide the other read-only telemetry.
-    bool hasAngleTuneBlock = VgnReadFlashBlock(hDev, 189, b189);
+    bool hasAngleTuneBlock = readBlock(189, b189);
 
     BYTE dpi[40] = {0};
     for (int i = 0; i < 4; ++i) {
         BYTE blk[10] = {0};
-        if (!VgnReadFlashBlock(hDev, 6912 + i * 10, blk)) return false;
+        if (!readBlock(6912 + i * 10, blk)) return false;
         memcpy(dpi + i * 10, blk, 10);
     }
 
@@ -1022,7 +1104,8 @@ static bool QueryVgnDeviceInfo(HANDLE hDev, VgnInfo& out) {
     info.lodTenthsMm = (lodIdx >= 1 && lodIdx <= 11) ? (6 + lodIdx) : 0;
     info.debounceMs = b160[9];
     info.motionSync = (b170[1] == 1);
-    info.sleepMinutes = b170[3];
+    // The F2 TURBO+ stores multiples of ten seconds, including 10 s and 30 s.
+    info.sleepSeconds = b170[3] * (isF2TurboPlus ? 10 : 60);
 
     // The "sensor angle" toggle shown by the official driver is AngleTuneState (EEPROM addr 191),
     // not the separate Angle snapping flag at addr 175. AngleTune / AngleTuneState are guarded by
@@ -1043,10 +1126,10 @@ static bool QueryVgnDeviceInfo(HANDLE hDev, VgnInfo& out) {
 
     out = info;
     BMLOG_INFO("VGN",
-        "VGN 只读参数解析成功 回报率=%dHz DPI档位=%d DPI=%dx%d LOD=%.1fmm 休眠=%dmin "
+        "VGN 只读参数解析成功 回报率=%dHz DPI档位=%d DPI=%dx%d LOD=%.1fmm 休眠=%ds "
         "去抖=%dms MotionSync=%d 角度=%d 角度微调=%d(有效=%d)",
         info.reportRateHz, info.dpiStage, info.dpiX, info.dpiY,
-        info.lodTenthsMm / 10.0, info.sleepMinutes, info.debounceMs,
+        info.lodTenthsMm / 10.0, info.sleepSeconds, info.debounceMs,
         (int)info.motionSync, (int)info.angleEnabled, info.angleTune,
         (int)info.angleTuneValid);
     return true;
@@ -1072,7 +1155,7 @@ static void ApplyVgnInfo(State& st, const VgnInfo& info) {
         st.pollingHz = info.reportRateHz;
     }
     st.lodTenthsMm = info.lodTenthsMm;
-    st.sleepMinutes = info.sleepMinutes;
+    st.sleepSeconds = info.sleepSeconds;
     st.debounceMs = info.debounceMs;
     st.motionSync = info.motionSync;
     st.angleEnabled = info.angleEnabled;
@@ -1527,6 +1610,7 @@ static std::wstring VgnModelKey(const State& device) {
 static std::vector<State> DiscoverExternalBatteryDevices() {
     std::map<std::wstring, State> extMap;
     Zg4Paths zg4Paths;
+    F2Paths f2Paths;
     BMLOG_TRACE("DEVICE", "开始枚举外部电池设备");
 
     // 1. Scan Windows PnP device nodes for any peripheral reporting PKEY_Win_BatteryPercent
@@ -1900,6 +1984,8 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                                     info.isBatteryIface = (caps.UsagePage == 0xFF02 &&
                                                            caps.InputReportByteLength >= 17 &&
                                                            caps.OutputReportByteLength >= 17);
+                                    info.isF2TurboPlus = wcsstr(lowerPath, L"&mi_01&col05") != nullptr &&
+                                        IsF2Interface(hDev, caps, prodName);
                                 }
                                 HidD_FreePreparsedData(pData);
                             }
@@ -1914,6 +2000,10 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                         itInfo = g_vgnIfaceCache.emplace(cacheKey, info).first;
                     }
                     const VgnIfaceInfo& info = itInfo->second;
+                    if (info.isF2TurboPlus && key != L"VGN_DEFAULT") {
+                        auto [entry, added] = f2Paths.emplace(key, lowerPath);
+                        if (!added && entry->second != lowerPath) entry->second.clear();
+                    }
 
                     if (extMap.find(key) == extMap.end()) {
                         State st = {};
@@ -1967,6 +2057,7 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                     bool dueForQuery = (lastQueryTick == 0) ||
                                        ((GetTickCount() - lastQueryTick) >= VGN_QUERY_INTERVAL_MS);
                     if (info.isBatteryIface && dueForQuery) {
+                        std::lock_guard<std::mutex> transaction(g_vgnIoMutex);
                         BMLOG_DEBUG("VGN", "VGN 电量查询到期 键=%ls 上次查询tick=%lu", key.c_str(),
                             (unsigned long)lastQueryTick);
                         HANDLE hRw = CreateFileW(pDetail->DevicePath, GENERIC_READ | GENERIC_WRITE,
@@ -1980,7 +2071,8 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                             bool online = false;
                             int bat = 0;
                             bool charging = false;
-                            bool queried = QueryVgnDeviceBattery(hRw, key, VgnModelKey(st), online, bat, charging);
+                            bool queried = QueryVgnDeviceBattery(hRw, key, VgnModelKey(st),
+                                info.isF2TurboPlus && !st.isWired, online, bat, charging);
                             BMLOG_DEBUG("VGN", "VGN 电量查询返回 键=%ls 成功=%d online=%d 电量=%d 充电=%d",
                                 key.c_str(), (int)queried, (int)online, bat, (int)charging);
                             if (queried) {
@@ -1992,15 +2084,15 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                                 // The protocol reports the charging flag, so it wins over the
                                 // "wired means charging" guess made when the state was created.
                                 st.isCharging = charging;
-                                st.isConnected = true;
+                                st.isConnected = online;
 
                                 // Read-only EEPROM telemetry (DPI, report rate, LOD ...). Only
                                 // attempted while the mouse is awake, i.e. right after a
                                 // successful battery query.
                                 DWORD& infoTick = g_vgnInfoTick[key];
-                                if (infoTick == 0 || (GetTickCount() - infoTick) >= VGN_INFO_INTERVAL_MS) {
+                                if (online && (infoTick == 0 || (GetTickCount() - infoTick) >= VGN_INFO_INTERVAL_MS)) {
                                     VgnInfo vi;
-                                    if (QueryVgnDeviceInfo(hRw, vi)) {
+                                    if (QueryVgnDeviceInfo(hRw, vi, info.isF2TurboPlus)) {
                                         g_vgnInfoCache[key] = vi;
                                         ApplyVgnInfo(st, vi);
                                         infoTick = GetTickCount();
@@ -2017,7 +2109,7 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                             // probably asleep or another process consumed the response, so leave
                             // the throttle due and retry on the next scan instead of locking the
                             // device out for 5 minutes.
-                            lastQueryTick = queried ? GetTickCount() : 0;
+                            lastQueryTick = queried && online ? GetTickCount() : 0;
                             BMLOG_TRACE("VGN", "VGN 查询节流更新 键=%ls 下次tick=%lu", key.c_str(),
                                 (unsigned long)lastQueryTick);
                         }
@@ -2072,33 +2164,28 @@ static std::vector<State> DiscoverExternalBatteryDevices() {
                 existing.isCharging = source.isCharging;
                 BMLOG_DEBUG("VGN", "合并设备=%ls 电量来源=%ls 电量=%d%% 充电=%d",
                     existing.id, source.id, existing.battery, (int)existing.isCharging);
-                if (!existing.hasExtraInfo && prev.hasExtraInfo) {
-                    existing.hasExtraInfo = true;
-                    existing.dpiStage = prev.dpiStage;
-                    existing.lodTenthsMm = prev.lodTenthsMm;
-                    existing.sleepMinutes = prev.sleepMinutes;
-                    existing.debounceMs = prev.debounceMs;
-                    existing.motionSync = prev.motionSync;
-                    existing.angleEnabled = prev.angleEnabled;
-                    existing.angleTuneValid = prev.angleTuneValid;
-                    existing.angleTune = prev.angleTune;
-                    if (!existing.hasDpi && prev.hasDpi) {
-                        existing.hasDpi = true;
-                        existing.dpiLevel = prev.dpiLevel;
-                        existing.dpiX = prev.dpiX;
-                        existing.dpiY = prev.dpiY;
-                    }
-                    if (!existing.hasPolling && prev.hasPolling) {
-                        existing.hasPolling = true;
-                        existing.pollingHz = prev.pollingHz;
-                    }
+                if (!existing.hasExtraInfo) {
+                    const State& alternate = preferWired ? prev : s;
+                    auto info = g_vgnInfoCache.find(alternate.id);
+                    if (info != g_vgnInfoCache.end()) ApplyVgnInfo(existing, info->second);
                 }
-                existing.isConnected = true;
+                existing.isConnected = prev.isConnected || s.isConnected;
                 continue; // skip adding duplicate
             }
             seenIdx[mergeKey] = (int)out.size();
         }
         out.push_back(std::move(kv.second));
+    }
+    {
+        // Expose only the endpoint that survived the wired/wireless merge.
+        std::lock_guard<std::mutex> transaction(g_vgnIoMutex);
+        std::lock_guard<std::mutex> lock(g_f2PathsMutex);
+        g_f2Paths.clear();
+        if (!g_hStopEvent || WaitForSingleObject(g_hStopEvent, 0) != WAIT_TIMEOUT) return out;
+        for (const auto& device : out) {
+            auto found = f2Paths.find(device.id);
+            if (found != f2Paths.end()) g_f2Paths.insert(*found);
+        }
     }
     return out;
 }
@@ -2456,17 +2543,20 @@ static DWORD WINAPI HidWorkerThread(LPVOID) {
                 for (size_t i = 0; i < newExt.size(); ++i) {
                     if (wcscmp(newExt[i].id, extDevices[i].id) != 0 ||
                         newExt[i].isConnected != extDevices[i].isConnected ||
+                        newExt[i].isWired != extDevices[i].isWired ||
+                        newExt[i].hasBattery != extDevices[i].hasBattery ||
                         newExt[i].isCharging != extDevices[i].isCharging ||
                         newExt[i].battery != extDevices[i].battery ||
                         wcscmp(newExt[i].modelName, extDevices[i].modelName) != 0 ||
                         newExt[i].hasDpi != extDevices[i].hasDpi ||
                         newExt[i].dpiX != extDevices[i].dpiX ||
+                        newExt[i].dpiY != extDevices[i].dpiY ||
                         newExt[i].dpiStage != extDevices[i].dpiStage ||
                         newExt[i].hasPolling != extDevices[i].hasPolling ||
                         newExt[i].pollingHz != extDevices[i].pollingHz ||
                         newExt[i].hasExtraInfo != extDevices[i].hasExtraInfo ||
                         newExt[i].lodTenthsMm != extDevices[i].lodTenthsMm ||
-                        newExt[i].sleepMinutes != extDevices[i].sleepMinutes ||
+                        newExt[i].sleepSeconds != extDevices[i].sleepSeconds ||
                         newExt[i].debounceMs != extDevices[i].debounceMs ||
                         newExt[i].motionSync != extDevices[i].motionSync ||
                         newExt[i].angleEnabled != extDevices[i].angleEnabled ||
@@ -2525,6 +2615,8 @@ static DWORD WINAPI HidWorkerThread(LPVOID) {
                 ResetEvent(g_hDevChangeEvent);
                 Sleep(100);
             }
+            // Changing between the cable and receiver can expose a stale cached DPI stage.
+            ResetVgnQueryThrottle();
             lastExtScanTick = 0;
             continue;
         } else if (waitRes == WAIT_OBJECT_0 + 2) {
@@ -2687,6 +2779,11 @@ void Stop() {
         }
         CloseHandle(g_hWorkerThread);
         g_hWorkerThread = NULL;
+    }
+    {
+        std::lock_guard<std::mutex> transaction(g_vgnIoMutex);
+        std::lock_guard<std::mutex> lock(g_f2PathsMutex);
+        g_f2Paths.clear();
     }
     {
         std::lock_guard<std::mutex> transaction(g_zg4IoMutex);

@@ -795,6 +795,7 @@ namespace BatteryMonitor.Views
 
         private UIElement CreateDeviceCard(DeviceModel dev)
         {
+            bool isF2 = NativeCore.RapooCore_IsF2TurboPlus(dev.Id);
             bool isDark = (Application.Current.RequestedTheme == ApplicationTheme.Dark);
 
             var fontDisplay = new FontFamily("Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI");
@@ -864,9 +865,10 @@ namespace BatteryMonitor.Views
             };
             namePanel.Children.Add(nameText);
 
+            bool receiverOnly = isF2 && !dev.IsWired && !dev.IsConnected;
             var subText = new TextBlock
             {
-                Text = dev.IsConnected ? dev.ConnType : "未连接",
+                Text = dev.IsConnected ? dev.ConnType : receiverOnly ? "接收器已连接，鼠标离线" : "未连接",
                 FontSize = 11,
                 FontFamily = fontText,
                 Foreground = GetBrush("TextFillColorTertiaryBrush", Windows.UI.Color.FromArgb(120, 128, 128, 128))
@@ -888,9 +890,10 @@ namespace BatteryMonitor.Views
                 VerticalAlignment = VerticalAlignment.Center
             };
 
+            string battery = dev.HasBattery ? $"{dev.Battery}%" : "--";
             var batText = new TextBlock
             {
-                Text = dev.HasBattery ? $"{dev.Battery}%" : "--",
+                Text = receiverOnly && dev.HasBattery ? $"上次 {battery}" : battery,
                 FontSize = 13,
                 FontWeight = Microsoft.UI.Text.FontWeights.Normal,
                 FontFamily = fontDisplay,
@@ -972,7 +975,11 @@ namespace BatteryMonitor.Views
                 if (dev.HasExtraInfo)
                 {
                     if (dev.LodTenthsMm > 0) badges.Add(($"LOD {dev.LodTenthsMm / 10.0:0.0} mm", null, null));
-                    if (dev.SleepMinutes > 0) badges.Add(($"休眠 {dev.SleepMinutes} 分钟", null, null));
+                    if (dev.SleepSeconds > 0)
+                    {
+                        string sleep = dev.SleepSeconds % 60 == 0 ? $"{dev.SleepSeconds / 60} 分钟" : $"{dev.SleepSeconds} 秒";
+                        badges.Add(($"休眠 {sleep}", null, null));
+                    }
                     badges.Add((dev.MotionSync ? "同步 开" : "同步 关", null, null));
 
                     string angleText = dev.AngleEnabled ? "角度 开" : "角度 关";
@@ -982,7 +989,7 @@ namespace BatteryMonitor.Views
                     }
                     badges.Add((angleText, null, null));
 
-                    if (dev.DebounceMs > 0) badges.Add(($"消抖 {dev.DebounceMs} ms", null, null));
+                    if (dev.DebounceMs > 0 || (isF2 && dev.DebounceMs == 0)) badges.Add(($"消抖 {dev.DebounceMs} ms", null, null));
                 }
 
                 if (badges.Count > 0)
@@ -1016,7 +1023,7 @@ namespace BatteryMonitor.Views
             }
 
             cardBorder.Child = rootGrid;
-            if (!NativeCore.RapooCore_IsZg4(dev.Id)) return cardBorder;
+            if (!isF2 && !NativeCore.RapooCore_IsZg4(dev.Id)) return cardBorder;
 
             batPanel.Children.Add(new FontIcon
             {
@@ -1036,11 +1043,12 @@ namespace BatteryMonitor.Views
                 HorizontalContentAlignment = HorizontalAlignment.Stretch
             };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(settingsButton, $"打开 {dev.ModelName} 设备设置");
-            ToolTipService.SetToolTip(settingsButton, "打开 ZG4 设备设置");
+            ToolTipService.SetToolTip(settingsButton, $"打开 {dev.ModelName} 设备设置");
             settingsButton.Click += (_, _) =>
             {
                 HideFlyout();
-                App.ShowZg4Settings(dev);
+                if (isF2) App.ShowF2Settings(dev);
+                else App.ShowZg4Settings(dev);
             };
             return settingsButton;
         }

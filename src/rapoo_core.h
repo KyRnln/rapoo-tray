@@ -61,6 +61,8 @@ RAPOO_API void RapooCore_SetCallbacks(
 
 RAPOO_API int RapooCore_GetDeviceCount();
 RAPOO_API bool RapooCore_GetDevice(int index, DeviceStateExport* outState);
+// Also return the precise interval for models with sub-minute sleep settings.
+RAPOO_API bool RapooCore_GetDeviceWithSleepSeconds(int index, DeviceStateExport* outState, int* sleepSeconds);
 RAPOO_API bool RapooCore_GetPrimaryDevice(DeviceStateExport* outState);
 
 // IsZg4 only consults the discovery snapshot. Exchange uses its exact receiver path.
@@ -70,6 +72,12 @@ RAPOO_API bool RapooCore_IsZg4(const wchar_t* deviceId);
 // -3 I/O, -4 invalid request, -5 incomplete or invalid response.
 RAPOO_API int RapooCore_Zg4Exchange(const wchar_t* deviceId, int operation, int command,
     const uint8_t* parameters, int count, uint8_t* response, int capacity);
+// F2 TURBO+ y2 channel. data is input for writes and in/out for reads.
+RAPOO_API bool RapooCore_IsF2TurboPlus(const wchar_t* deviceId);
+// Fixed 10-byte in/out buffer. count is the request payload length (or flash read size).
+// 0 success, -1 disconnected, -2 timeout, -3 unsupported, -4 invalid request.
+RAPOO_API int RapooCore_F2Exchange(const wchar_t* deviceId, int command, int address,
+    uint8_t* data, int count);
 
 RAPOO_API void RapooCore_Refresh();
 RAPOO_API void RapooCore_SetPinned(const wchar_t* deviceId);

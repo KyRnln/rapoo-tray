@@ -41,6 +41,10 @@ namespace BatteryMonitor.Services
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
         [return: MarshalAs(UnmanagedType.I1)]
+        private static extern bool RapooCore_GetDeviceWithSleepSeconds(int index, out DeviceStateExport outState, out int sleepSeconds);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
         public static extern bool RapooCore_GetPrimaryDevice(out DeviceStateExport outState);
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
@@ -53,6 +57,14 @@ namespace BatteryMonitor.Services
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode, ExactSpelling = true)]
         internal static extern int RapooCore_Zg4Exchange(string deviceId, int operation, int command,
             [In] byte[] parameters, int count, [Out] byte[] response, int capacity);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        internal static extern bool RapooCore_IsF2TurboPlus(string deviceId);
+
+        [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode, ExactSpelling = true)]
+        internal static extern int RapooCore_F2Exchange(string deviceId, int command, int address,
+            [In, Out, MarshalAs(UnmanagedType.LPArray, SizeConst = 10)] byte[] data, int count);
 
         [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Unicode)]
         public static extern void RapooCore_SetPinned(string deviceId);
@@ -162,9 +174,11 @@ namespace BatteryMonitor.Services
             int count = RapooCore_GetDeviceCount();
             for (int i = 0; i < count; i++)
             {
-                if (RapooCore_GetDevice(i, out var exp))
+                if (RapooCore_GetDeviceWithSleepSeconds(i, out var exp, out int sleepSeconds))
                 {
-                    list.Add(DeviceModel.FromExport(exp));
+                    var device = DeviceModel.FromExport(exp);
+                    device.SleepSeconds = sleepSeconds;
+                    list.Add(device);
                 }
             }
             return list;

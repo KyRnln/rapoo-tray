@@ -29,6 +29,7 @@
   <ItemGroup>
     <EmbeddedResource Include="res\zg4_eq_presets.json" LogicalName="BatteryMonitor.res.zg4_eq_presets.json" />
     <Content Include="res\zg4-headset-*.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="res\f2-*.png" CopyToOutputDirectory="PreserveNewest" />
     <None Include="obj\native\rapoo_core.dll">
       <Link>rapoo_core.dll</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
